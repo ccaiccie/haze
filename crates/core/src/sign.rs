@@ -47,6 +47,19 @@ pub fn verify(
         .map_err(|_| "the signature does not match the agent's public key".to_string())
 }
 
+pub fn sign(
+    pair: &Ed25519KeyPair,
+    method: &str,
+    path: &str,
+    timestamp: i64,
+    nonce: &str,
+    body: &[u8],
+) -> Vec<u8> {
+    pair.sign(&signed_bytes(method, path, timestamp, nonce, body))
+        .as_ref()
+        .to_vec()
+}
+
 pub fn generate_key_pair() -> Ed25519KeyPair {
     let mut seed = [0u8; 32];
     ring::rand::SystemRandom::new()
