@@ -228,12 +228,31 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
     let mut evaluator = Evaluator::new(config.clone());
     let retention_ms = config.retention_days as i64 * 86_400_000;
     let mut last_prune = 0;
+    let mut backing_off: std::collections::HashSet<usize> = std::collections::HashSet::new();
     loop {
         let measured = tokio::select! {
             m = rx.recv() => match m { Some(m) => m, None => break },
             _ = tokio::signal::ctrl_c() => break,
         };
         let target = &config.targets[measured.target];
+        let was_backing_off = backing_off.contains(&measured.target);
+        let now_backing_off = measured.backing_off.is_some();
+        if now_backing_off {
+            backing_off.insert(measured.target);
+        } else {
+            backing_off.remove(&measured.target);
+        }
+        if now_backing_off && !was_backing_off {
+            let b = measured.backing_off.as_ref().unwrap();
+            log::warn!(
+                "{}: backing off: {}, next step in {}s",
+                target.path,
+                b.reason,
+                b.next_in.as_secs()
+            );
+        } else if !now_backing_off && was_backing_off {
+            log::info!("{}: clean steps again, backoff reset", target.path);
+        }
         hub.backing_off(
             &target.path,
             measured
@@ -244,8 +263,15 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
                     next_in_ms: b.next_in.as_millis() as u64,
                 }),
         );
+        let store_started = Instant::now();
         if let Err(e) = store.append(&target.path, &measured.step) {
             log::error!("{}: storing the step failed: {e}", target.path);
+        } else {
+            log::debug!(
+                "{}: stored the step in {}ms",
+                target.path,
+                store_started.elapsed().as_millis()
+            );
         }
         hub.step_done(&target.path, &measured.step);
         let summary = measured.step.summary();
@@ -281,7 +307,8 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
         if !quiet {
             println!("{line}");
         }
-        log_step(&target.path, &measured, summary.loss);        for notice in evaluator.observe(measured.target, summary.clone()) {
+        log_step(&target.path, &measured, summary.loss);
+        for notice in evaluator.observe(measured.target, summary.clone()) {
             let at = now_ms();
             println!(
                 "{} ALERT {} {}: {:?}",
