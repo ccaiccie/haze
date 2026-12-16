@@ -5,6 +5,8 @@ use haze_probe::http::Http;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::logging::redact;
+
 const ATTEMPTS: u32 = 3;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -166,7 +168,9 @@ impl Notifier {
             while let Some((message, tags)) = rx.recv().await {
                 for route in routes.iter().filter(|r| wants(r, &tags)) {
                     if let Err(e) = deliver(route, &message).await {
-                        eprintln!("notify {} {} failed: {e}", route.kind, route.url);
+                        log::error!("notify {} {} failed: {}", route.kind, redact(&route.url), e);
+                    } else {
+                        log::info!("notify {} {} sent", route.kind, redact(&route.url));
                     }
                 }
             }

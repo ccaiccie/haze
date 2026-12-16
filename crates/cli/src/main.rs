@@ -1,3 +1,4 @@
+mod logging;
 mod notify;
 mod run;
 
@@ -25,6 +26,23 @@ use haze_probe::{Sampler, build};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    #[arg(
+        short,
+        long,
+        env = "HAZE_LOG",
+        global = true,
+        default_value = "info",
+        help = "Log level for the log file: off, error, warn, info, debug or trace"
+    )]
+    log_level: String,
+    #[arg(
+        long,
+        env = "HAZE_LOG_CONSOLE",
+        global = true,
+        default_value = "info",
+        help = "Log level on the console: off, error, warn, info, debug or trace"
+    )]
+    log_console: String,
 }
 
 #[derive(Subcommand)]
@@ -57,10 +75,12 @@ enum Command {
         #[arg(short = 'Q', long)]
         tos: Option<u8>,
     },
-    #[command(about = "Check a config file and list its targets")]
+    #[command(about = "Parse a config file strictly and print the settings in use")]
     Check {
         #[arg(env = "HAZE_CONFIG", default_value = "haze.toml")]
         config: PathBuf,
+        #[arg(long, help = "Print machine readable json")]
+        json: bool,
     },
     #[command(about = "Probe every target in a config, store the steps and evaluate alerts")]
     Run {
@@ -85,10 +105,53 @@ enum Command {
         last: Duration,
         target: Option<String>,
     },
+    #[command(about = "Log file commands: path, tail, export and level")]
+    Log {
+        #[command(subcommand)]
+        action: LogCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LogCommand {
+    #[command(about = "Print the log file path")]
+    Path {
+        #[arg(env = "HAZE_DATA", default_value = "data")]
+        dir: PathBuf,
+    },
+    #[command(about = "Print the last lines of the log file")]
+    Tail {
+        #[arg(env = "HAZE_DATA", default_value = "data")]
+        dir: PathBuf,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        lines: usize,
+    },
+    #[command(about = "Copy the log file to stdout")]
+    Export {
+        #[arg(env = "HAZE_DATA", default_value = "data")]
+        dir: PathBuf,
+    },
+    #[command(about = "Show the log level a run would use")]
+    Level {
+        #[arg(env = "HAZE_DATA", default_value = "data")]
+        dir: PathBuf,
+        value: Option<String>,
+        #[arg(long, help = "Write the new level to the log dir setting file")]
+        write: bool,
+    },
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    logging::set_panic_hook();
+    let filter = logging::parse_level(&cli.log_level)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("--log-level {}", cli.log_level))?;
+    logging::set_level(filter);
+    let console = logging::parse_level(&cli.log_console)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("--log-console {}", cli.log_console))?;
+    logging::set_console_level(console);
     let runtime = tokio::runtime::Runtime::new()?;
     match cli.command {
         Command::Ping {
@@ -148,9 +211,13 @@ fn main() -> Result<()> {
             }
             runtime.block_on(ping(target, interval * count))
         }
-        Command::Check { config } => {
+        Command::Check { config, json } => {
             let config = load(&config)?;
-            print!("{}", describe(&config));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&config_json(&config))?);
+            } else {
+                print!("{}", describe(&config));
+            }
             Ok(())
         }
         Command::Run {
@@ -162,12 +229,24 @@ fn main() -> Result<()> {
             no_web,
         } => {
             let mut config = load(&config)?;
+            for route in &config.notify {
+                if let Some(token) = &route.token {
+                    logging::add_secret(token);
+                }
+            }
             for warning in config.warnings() {
-                eprintln!("warning: {warning}");
+                log::warn!("{warning}");
+            }
+            let data_dir = data
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(&config.storage_dir));
+            if let Err(e) = logging::init(&data_dir, logging::console_level()) {
+                log::error!("starting the log in {} failed: {e}", data_dir.display());
             }
             if let Some(data) = data {
                 config.storage_dir = data.display().to_string();
             }
+            startup_block(&config, &data_dir);
             let listen = match (no_web, listen, &config.listen) {
                 (true, _, _) => None,
                 (false, Some(listen), _) => Some(listen),
@@ -186,7 +265,99 @@ fn main() -> Result<()> {
             runtime.block_on(run::run(config, options))
         }
         Command::Show { dir, last, target } => show(&dir, last, target.as_deref()),
+        Command::Log { action } => log_command(action),
     }
+}
+
+fn startup_block(config: &Config, data_dir: &std::path::Path) {
+    log::info!(
+        "haze {} starting, {} targets, {} alerts, {} notify routes, data in {} for {} days",
+        env!("CARGO_PKG_VERSION"),
+        config.targets.len(),
+        config.alerts.len(),
+        config.notify.len(),
+        data_dir.display(),
+        config.retention_days,
+    );
+    for target in &config.targets {
+        let what = target
+            .url
+            .as_deref()
+            .or(target.host.as_deref())
+            .unwrap_or_default();
+        let port = target.port.map(|p| format!(":{p}")).unwrap_or_default();
+        log::info!(
+            "target {} probe {} {}{} every {}s x{} timeout {}ms",
+            target.path,
+            target.probe.name(),
+            what,
+            port,
+            target.step.as_secs(),
+            target.pings,
+            target.timeout.as_millis(),
+        );
+    }
+}
+
+fn log_command(action: LogCommand) -> Result<()> {
+    match action {
+        LogCommand::Path { dir } => {
+            println!("{}", logging::log_path(&dir).display());
+            Ok(())
+        }
+        LogCommand::Tail { dir, lines } => {
+            let path = logging::log_path(&dir);
+            let text = std::fs::read_to_string(&path).with_context(|| {
+                format!("reading {} (is haze run writing there?)", path.display())
+            })?;
+            let take = text.lines().rev().take(lines).collect::<Vec<_>>();
+            for line in take.iter().rev() {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        LogCommand::Export { dir } => {
+            let path = logging::log_path(&dir);
+            print!(
+                "{}",
+                std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?
+            );
+            Ok(())
+        }
+        LogCommand::Level { dir, value, write } => {
+            let path = logging::log_path(&dir);
+            let current = match std::fs::read_to_string(&path) {
+                Ok(text) => last_level(&text).unwrap_or_else(|| "info".into()),
+                Err(_) => "info".into(),
+            };
+            match value {
+                None => {
+                    println!("level {current} in {}; set it with --log-level or HAZE_LOG", path.display());
+                    Ok(())
+                }
+                Some(text) => {
+                    let filter = logging::parse_level(&text)
+                        .map_err(anyhow::Error::msg)
+                        .with_context(|| format!("--log-level {text}"))?;
+                    println!("level {} -> {}", current, filter.as_str());
+                    if write {
+                        bail!(
+                            "the level is read at start; restart haze with --log-level {} to change it",
+                            filter.as_str()
+                        );
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+fn last_level(text: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_string))
+        .find(|level| logging::parse_level(level).is_ok())
 }
 
 pub fn load(path: &PathBuf) -> Result<Config> {
@@ -197,6 +368,43 @@ pub fn load(path: &PathBuf) -> Result<Config> {
         )
     })?;
     Config::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+fn config_json(config: &Config) -> serde_json::Value {
+    serde_json::json!({
+        "storage_dir": config.storage_dir,
+        "retention_days": config.retention_days,
+        "listen": config.listen,
+        "show_addresses": format!("{:?}", config.show_addresses).to_lowercase(),
+        "notify": config.notify.iter().map(|r| serde_json::json!({
+            "kind": r.kind,
+            "url": r.url,
+            "tags": r.tags,
+            "token": r.token.as_ref().map(|_| "[redacted]"),
+        })).collect::<Vec<_>>(),
+        "alerts": config.alerts.keys().collect::<Vec<_>>(),
+        "targets": config.targets.iter().map(|t| serde_json::json!({
+            "path": t.path,
+            "title": t.title,
+            "host": t.host,
+            "url": t.url,
+            "probe": t.probe.name(),
+            "step_secs": t.step.as_secs(),
+            "pings": t.pings,
+            "timeout_ms": t.timeout.as_millis(),
+            "family": t.family,
+            "port": t.port,
+            "name": t.name,
+            "record": t.record,
+            "method": t.method,
+            "tags": t.tags,
+            "alerts": t.alerts,
+            "depends": t.depends,
+            "hide_address": t.hide_address,
+            "allow_aggressive": t.allow_aggressive,
+        })).collect::<Vec<_>>(),
+        "warnings": config.warnings(),
+    })
 }
 
 pub fn describe(config: &Config) -> String {
@@ -333,6 +541,38 @@ mod tests {
         let text = describe(&config);
         assert!(text.contains("warning: target `ssh`"), "{text}");
         assert!(text.contains("every 60s x3"), "{text}");
+    }
+
+    #[test]
+    fn config_json_redacts_notify_tokens() {
+        let config = Config::parse(
+            "[[notify]]\nkind = \"ntfy\"\nurl = \"https://ntfy.sh/x\"\ntoken = \"s3cret\"\n[targets.a]\nhost = \"1.1.1.1\"",
+        )
+        .unwrap();
+        let json = config_json(&config).to_string();
+        assert!(!json.contains("s3cret"), "{json}");
+        assert!(json.contains("[redacted]"), "{json}");
+        assert!(json.contains("\"probe\":\"icmp\""), "{json}");
+    }
+
+    #[test]
+    fn unknown_keys_are_named_by_the_parser() {
+        let error = Config::parse("[targets.a]\nhost = \"1.1.1.1\"\nwobble = 1").unwrap_err();
+        assert!(error.contains("wobble"), "{error}");
+    }
+
+    #[test]
+    fn a_secret_in_a_log_line_never_reaches_the_file() {
+        let dir = std::env::temp_dir().join(format!("haze-canary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::logging::add_secret("canary-token-9999");
+        let path = crate::logging::init(&dir, log::LevelFilter::Off).unwrap();
+        log::info!("notify https://ntfy.sh/x failed with canary-token-9999");
+        log::set_max_level(log::LevelFilter::Off);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("canary-token-9999"), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

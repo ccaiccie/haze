@@ -515,7 +515,8 @@ dependencies = [
  "haze-probe",
  "haze-store",
  "haze-web",
- "tempfile",
+ "log",
+ "serde_json",
  "tokio",
 ]
 

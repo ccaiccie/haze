@@ -167,10 +167,10 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .with_context(|| format!("listening on {listen}"))?;
-        eprintln!("dashboard on http://{}", listener.local_addr()?);
+        log::info!("dashboard on http://{}", listener.local_addr()?);
         tokio::spawn(async move {
             if let Err(e) = axum::serve(listener, app).await {
-                eprintln!("the dashboard stopped: {e}");
+                log::error!("the dashboard stopped: {e}");
             }
         });
     }
@@ -194,8 +194,9 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
                 match build(&target).await {
                     Ok(p) => break p,
                     Err(e) => {
-                        eprintln!("{}: {e}, retrying in {}s", target.path, RETRY.as_secs());
+                        log::error!("{}: {e}, retrying in {}s", target.path, RETRY.as_secs());
                         if deadline.is_some_and(|d| Instant::now() + RETRY > d) {
+                            log::warn!("{}: giving up before the run ends", target.path);
                             return;
                         }
                         tokio::time::sleep(RETRY).await;
@@ -244,43 +245,43 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
                 }),
         );
         if let Err(e) = store.append(&target.path, &measured.step) {
-            eprintln!("{}: storing the step failed: {e}", target.path);
+            log::error!("{}: storing the step failed: {e}", target.path);
         }
         hub.step_done(&target.path, &measured.step);
         let summary = measured.step.summary();
+        let mut line = format!(
+            "{} {:<width$} {}",
+            clock(measured.step.start_ms),
+            target.path,
+            smoke_line(&measured.step, scale_for(summary.max)),
+        );
+        if let Some(reply) = &measured.detail.last_reply
+            && !reply.phases.is_empty()
+        {
+            let phases: Vec<String> = reply
+                .phases
+                .iter()
+                .map(|(n, d)| format!("{n} {}", format_ms(*d)))
+                .collect();
+            line.push_str(&format!(" ({})", phases.join(" ")));
+        }
+        if let Some((_, error)) = measured.detail.errors.first() {
+            line.push_str(&format!(
+                " [{} errors: {error}]",
+                measured.detail.errors.len()
+            ));
+        }
+        if let Some(b) = &measured.backing_off {
+            line.push_str(&format!(
+                " [backing off: {}, next step in {}s]",
+                b.reason,
+                b.next_in.as_secs()
+            ));
+        }
         if !quiet {
-            let mut line = format!(
-                "{} {:<width$} {}",
-                clock(measured.step.start_ms),
-                target.path,
-                smoke_line(&measured.step, scale_for(summary.max)),
-            );
-            if let Some(reply) = &measured.detail.last_reply
-                && !reply.phases.is_empty()
-            {
-                let phases: Vec<String> = reply
-                    .phases
-                    .iter()
-                    .map(|(n, d)| format!("{n} {}", format_ms(*d)))
-                    .collect();
-                line.push_str(&format!(" ({})", phases.join(" ")));
-            }
-            if let Some((_, error)) = measured.detail.errors.first() {
-                line.push_str(&format!(
-                    " [{} errors: {error}]",
-                    measured.detail.errors.len()
-                ));
-            }
-            if let Some(b) = &measured.backing_off {
-                line.push_str(&format!(
-                    " [backing off: {}, next step in {}s]",
-                    b.reason,
-                    b.next_in.as_secs()
-                ));
-            }
             println!("{line}");
         }
-        for notice in evaluator.observe(measured.target, summary.clone()) {
+        log_step(&target.path, &measured, summary.loss);        for notice in evaluator.observe(measured.target, summary.clone()) {
             let at = now_ms();
             println!(
                 "{} ALERT {} {}: {:?}",
@@ -289,7 +290,15 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
                 notice.alert,
                 notice.event
             );
+            log::info!(
+                "alert {} {} {:?}: {:.0}% loss in the last step",
+                notice.target,
+                notice.alert,
+                notice.event,
+                summary.loss * 100.0
+            );
             hub.alert(&notice.target, &notice.alert, notice.event, at);
+            let started = Instant::now();
             notifier.send_tagged(
                 crate::notify::Message {
                     target: notice.target.clone(),
@@ -305,17 +314,21 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
                 },
                 target.tags.clone(),
             );
+            log::info!("alert {} {} notified in {}ms", notice.target, notice.alert, started.elapsed().as_millis());
         }
         if now_ms() - last_prune > 3_600_000 {
             last_prune = now_ms();
+            let started = Instant::now();
             if let Err(e) = store.prune(now_ms() - retention_ms) {
-                eprintln!("pruning old data failed: {e}");
+                log::error!("pruning old data failed: {e}");
             }
             if let Err(e) = store.rollup_closed_days(now_ms()) {
-                eprintln!("rolling up old days failed: {e}");
+                log::error!("rolling up old days failed: {e}");
             }
+            log::info!("pruned and rolled up in {}ms", started.elapsed().as_millis());
         }
     }
+    log::info!("haze stopping after {}s", started.elapsed().as_secs());
     store.sync()?;
     notifier.finish().await;
     for worker in workers {
@@ -327,6 +340,23 @@ pub async fn run(config: Config, options: Options) -> Result<()> {
 fn clock(ms: i64) -> String {
     let secs = ms.div_euclid(1000).rem_euclid(86_400);
     format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+fn log_step(path: &str, measured: &Measured, loss: f64) {
+    let errors = measured.detail.errors.len();
+    let refused = measured.step.refused;
+    let duration = measured.step.step_ms;
+    let level = if errors > 0 || refused > 0 || loss > 0.0 {
+        log::Level::Warn
+    } else {
+        log::Level::Info
+    };
+    log::log!(
+        target: "step",
+        level,
+        "{path} step in {duration}ms: loss {:.1}%, {errors} errors, {refused} refused",
+        loss * 100.0
+    );
 }
 
 #[cfg(test)]

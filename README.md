@@ -23,6 +23,9 @@ haze ping 8.8.8.8 --probe dns --name example.com --record AAAA
 haze check haze.toml
 haze run haze.toml
 haze show data --last 1h
+haze log tail data
+haze log export data
+haze log level
 ```
 
 `ping` prints one smoke line: the shaded cells show where the replies fell on a 0 to scale ms
@@ -39,7 +42,23 @@ When that is refused haze falls back to a raw socket if it holds `CAP_NET_RAW`, 
 neither the error says which setting to change.
 
 `haze run` and `haze check` read `haze.toml` unless given a path or `HAZE_CONFIG`. `HAZE_DATA`
-overrides the data directory and `HAZE_LISTEN` the dashboard address.
+overrides the data directory and `HAZE_LISTEN` the dashboard address. `haze check` parses the
+config file strictly, unknown keys are an error naming the key, and `--json` prints the
+effective settings as json with notify tokens redacted.
+
+## Logging
+
+haze logs through the `log` facade to a small sink in `crates/cli/src/logging.rs`: `haze run`
+writes a rotating `haze.log` in the data directory (10 MB, one rotated file behind it) and echoes
+to stderr, every error carries its cause, a panic writes its location and backtrace, and a
+startup block records the version, the data directory and every configured probe. The level is
+set at start with `--log-level` or `HAZE_LOG` (off, error, warn, info, debug, trace) and the
+console with `--log-console` or `HAZE_LOG_CONSOLE`; the file keeps everything at or below its
+level. `haze log tail data`, `haze log export data` and `haze log level data` read the log from
+another shell: `path` prints where it is, `tail -n N` the last lines, `export` the whole file,
+`level` the level in use. Notify tokens are redacted from log lines. The 10 MB rotation keeps
+the disk use bounded; a step line is about 80 bytes, so a week at one target per minute is about
+600 KB.
 
 ## Dashboard
 
