@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::duration::parse_duration;
 use crate::matcher::{AlertPolicy, Matcher};
+use crate::sign;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +71,28 @@ pub struct Web {
     pub show_addresses: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawAgent {
+    pub name: String,
+    pub public_key: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Agent {
+    pub name: String,
+    pub public_key: [u8; ring::signature::ED25519_PUBLIC_KEY_LEN],
+    pub tags: Vec<String>,
+}
+
+impl Agent {
+    pub fn fingerprint(&self) -> String {
+        sign::fingerprint(&self.public_key)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShowAddresses {
     #[default]
@@ -108,6 +131,8 @@ pub struct RawConfig {
     pub defaults: Settings,
     pub storage: Option<Storage>,
     pub web: Option<Web>,
+    #[serde(default)]
+    pub agents: Vec<RawAgent>,
     #[serde(default)]
     pub notify: Vec<NotifyRoute>,
     #[serde(default)]
@@ -261,6 +286,8 @@ pub struct Config {
     pub log_retention: Duration,
     pub listen: Option<String>,
     pub show_addresses: ShowAddresses,
+    pub agents: Vec<Agent>,
+    pub agent_skew: Duration,
     pub notify: Vec<NotifyRoute>,
     pub alerts: BTreeMap<String, Alert>,
     pub targets: Vec<Target>,
@@ -270,6 +297,7 @@ pub const DEFAULT_LOG_RETENTION: Duration = Duration::from_secs(7 * 86_400);
 pub const MIN_STEP: Duration = Duration::from_secs(5);
 pub const MAX_PINGS: u32 = 20;
 pub const POLITE_CONNECTIONS_PER_MINUTE: f64 = 6.0;
+pub const DEFAULT_AGENT_SKEW: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -300,6 +328,24 @@ fn add_unique(into: &mut Vec<String>, more: &[String]) {
             into.push(item.clone());
         }
     }
+}
+
+fn decode_key(text: &str) -> Result<Vec<u8>, String> {
+    let cleaned: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let raw = cleaned
+        .strip_prefix("haze:")
+        .map(str::to_string)
+        .unwrap_or(cleaned);
+    let bytes = sign::base64_decode(&raw)
+        .map_err(|e| format!("{e}, expected base64"))?;
+    if bytes.len() != ring::signature::ED25519_PUBLIC_KEY_LEN {
+        return Err(format!(
+            "{} bytes, an Ed25519 public key is {} bytes",
+            bytes.len(),
+            ring::signature::ED25519_PUBLIC_KEY_LEN
+        ));
+    }
+    Ok(bytes)
 }
 
 impl Config {
@@ -389,12 +435,31 @@ impl Config {
             .map(ShowAddresses::parse)
             .transpose()?
             .unwrap_or_default();
+        let mut agents = Vec::new();
+        for agent in &raw.agents {
+            let bytes = decode_key(&agent.public_key)
+                .map_err(|e| format!("agent `{}` public_key: {e}", agent.name))?;
+            if agents.iter().any(|a: &Agent| a.name == agent.name) {
+                return Err(format!("agent `{}` is listed twice", agent.name));
+            }
+            let key: [u8; ring::signature::ED25519_PUBLIC_KEY_LEN] = bytes.try_into().unwrap();
+            if agents.iter().any(|a: &Agent| a.public_key == key) {
+                return Err(format!("agent `{}` repeats another agent's public key", agent.name));
+            }
+            agents.push(Agent {
+                name: agent.name.clone(),
+                public_key: key,
+                tags: agent.tags.clone(),
+            });
+        }
         Ok(Config {
             storage_dir: storage.dir,
             retention_days: storage.retention_days.unwrap_or(400),
             log_retention,
             listen: raw.web.and_then(|w| w.listen),
             show_addresses,
+            agents,
+            agent_skew: DEFAULT_AGENT_SKEW,
             notify: raw.notify,
             alerts,
             targets,
@@ -403,6 +468,17 @@ impl Config {
 
     pub fn target(&self, path: &str) -> Option<&Target> {
         self.targets.iter().find(|t| t.path == path)
+    }
+
+    pub fn agent(&self, name: &str) -> Option<&Agent> {
+        self.agents.iter().find(|a| a.name == name)
+    }
+
+    pub fn assigned_targets(&self, agent: &Agent) -> Vec<&Target> {
+        self.targets
+            .iter()
+            .filter(|t| t.tags.iter().any(|tag| agent.tags.contains(tag)))
+            .collect()
     }
 
     pub fn shown_address<R>(&self, target: &Target, resolve: R) -> Option<String>
@@ -694,6 +770,61 @@ host = "example.com"
 probe = "tcp"
 port = 22
 "#;
+
+    #[test]
+    fn agents_are_parsed_strictly_with_their_tags() {
+        use ring::signature::KeyPair;
+        let key = |seed: u8| {
+            let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+            base64(pair.public_key().as_ref())
+        };
+        let text = format!(
+            "[[agents]]\nname = \"edge\"\npublic_key = \"{}\"\ntags = [\"dns\"]\n[targets.dns]\ntags = [\"dns\"]\n[targets.dns.one]\nhost = \"192.0.2.1\"\n[targets.web]\nurl = \"https://example.com/\"\ntags = [\"web\"]",
+            key(1)
+        );
+        let config = Config::parse(&text).unwrap();
+        let edge = config.agent("edge").unwrap();
+        assert_eq!(edge.tags, ["dns"]);
+        assert_eq!(
+            config
+                .assigned_targets(edge)
+                .iter()
+                .map(|t| t.path.as_str())
+                .collect::<Vec<_>>(),
+            ["dns/one"]
+        );
+        assert_eq!(edge.fingerprint().len(), 16);
+        assert!(edge.fingerprint().chars().all(|c| c.is_ascii_hexdigit()));
+
+        assert!(
+            error_of(&format!("[[agents]]\nname = \"a\"\npublic_key = \"{}\"\nwobble = 1", key(2)))
+                .contains("wobble")
+        );
+        assert!(
+            error_of("[[agents]]\nname = \"a\"").contains("public_key"),
+            "a missing key is an error"
+        );
+        assert!(
+            error_of("[[agents]]\nname = \"a\"\npublic_key = \"not base64!\"").contains("base64")
+        );
+        assert!(error_of("[[agents]]\nname = \"a\"\npublic_key = \"AAAA\"").contains("bytes"));
+        let twice = format!(
+            "[[agents]]\nname = \"a\"\npublic_key = \"{}\"\n[[agents]]\nname = \"a\"\npublic_key = \"{}\"",
+            key(3),
+            key(3)
+        );
+        assert!(error_of(&twice).contains("listed twice"));
+        let shared = format!(
+            "[[agents]]\nname = \"a\"\npublic_key = \"{}\"\n[[agents]]\nname = \"b\"\npublic_key = \"{}\"",
+            key(4),
+            key(4)
+        );
+        assert!(error_of(&shared).contains("repeats another agent's public key"));
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        sign::base64_encode(bytes)
+    }
 
     #[test]
     fn targets_inherit_from_their_groups() {

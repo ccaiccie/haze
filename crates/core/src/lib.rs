@@ -6,6 +6,7 @@ pub mod histogram;
 pub mod matcher;
 pub mod probe;
 pub mod sample;
+pub mod sign;
 
 pub use config::{Config, ProbeKind, Target};
 pub use histogram::Histogram;
