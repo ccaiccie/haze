@@ -19,14 +19,14 @@ fn pair(seed: u8) -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
 }
 
-static OTHER: std::sync::OnceLock<Ed25519KeyPair> = std::sync::OnceLock::new();
-
-fn other() -> &'static Ed25519KeyPair {
-    OTHER.get_or_init(|| pair(9))
-}
-
 fn key_text(seed: u8) -> String {
     sign::base64_encode(pair(seed).public_key().as_ref())
+}
+
+static OFFICE_KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+
+fn office_key() -> &'static [u8] {
+    OFFICE_KEY.get_or_init(|| pair(2).public_key().as_ref().to_vec())
 }
 
 fn config(dir: &std::path::Path) -> Config {
@@ -35,12 +35,15 @@ fn config(dir: &std::path::Path) -> Config {
 [storage]
 dir = "{}"
 
-[[agents]]
+[agents]
+max_batch_steps = 100
+
+[[agents.list]]
 name = "edge"
 public_key = "{}"
 tags = ["dns"]
 
-[[agents]]
+[[agents.list]]
 name = "office"
 public_key = "{}"
 tags = ["web"]
@@ -60,7 +63,7 @@ tags = ["web"]
 "#,
         dir.display(),
         key_text(KEY_SEED),
-        key_text(2)
+        sign::base64_encode(office_key())
     ))
     .unwrap()
 }
@@ -71,7 +74,7 @@ fn batch(target: &str, start_ms: i64, count: usize) -> Vec<u8> {
             serde_json::json!({
                 "start_ms": start_ms + i as i64 * MINUTE,
                 "step_ms": 60_000,
-                "rtts_us": [5000, 5100, 5200, 0, 5400],
+                "rtts_us": [5000, 5100, 5200, null, 5400],
                 "duplicates": 0,
                 "reordered": 0,
                 "refused": 0,
@@ -92,29 +95,45 @@ struct Signed {
     body: Vec<u8>,
     timestamp: i64,
     nonce: String,
+    agent: &'static str,
     key: &'static Ed25519KeyPair,
     break_signature: bool,
 }
 
-fn post(uri: &str, body: Vec<u8>, key: &'static Ed25519KeyPair, timestamp: i64, nonce: &str) -> Signed {
+fn post(
+    uri: &str,
+    body: Vec<u8>,
+    agent: &'static str,
+    key: &'static Ed25519KeyPair,
+    timestamp: i64,
+    nonce: &str,
+) -> Signed {
     Signed {
         method: "POST",
         uri: uri.to_string(),
         body,
         timestamp,
         nonce: nonce.to_string(),
+        agent,
         key,
         break_signature: false,
     }
 }
 
-fn get(uri: &str, key: &'static Ed25519KeyPair, timestamp: i64, nonce: &str) -> Signed {
+fn get(
+    uri: &str,
+    agent: &'static str,
+    key: &'static Ed25519KeyPair,
+    timestamp: i64,
+    nonce: &str,
+) -> Signed {
     Signed {
         method: "GET",
         uri: uri.to_string(),
         body: Vec::new(),
         timestamp,
         nonce: nonce.to_string(),
+        agent,
         key,
         break_signature: false,
     }
@@ -129,7 +148,7 @@ fn send(app: &axum::Router, signed: &Signed) -> (StatusCode, serde_json::Value) 
     let request = Request::builder()
         .method(signed.method)
         .uri(&signed.uri)
-        .header("x-haze-agent", "edge")
+        .header("x-haze-agent", signed.agent)
         .header("x-haze-timestamp", signed.timestamp.to_string())
         .header("x-haze-nonce", &signed.nonce)
         .header("x-haze-signature", sign::base64_encode(&signature))
@@ -165,10 +184,15 @@ struct Fixture {
 }
 
 static EDGE: std::sync::OnceLock<Ed25519KeyPair> = std::sync::OnceLock::new();
+static UNKNOWN_KEY: std::sync::OnceLock<Ed25519KeyPair> = std::sync::OnceLock::new();
 static OFFICE: std::sync::OnceLock<Ed25519KeyPair> = std::sync::OnceLock::new();
 
 fn edge() -> &'static Ed25519KeyPair {
     EDGE.get_or_init(|| pair(KEY_SEED))
+}
+
+fn unknown_key() -> &'static Ed25519KeyPair {
+    UNKNOWN_KEY.get_or_init(|| pair(9))
 }
 
 fn office() -> &'static Ed25519KeyPair {
@@ -197,7 +221,7 @@ async fn a_valid_signed_batch_is_stored_and_acknowledged() {
     let body = batch("dns/one", start, 3);
     let (status, json) = send(
         &f.app,
-        &post("/agent/v1/steps", body, f.edge, f.now, "nonce-one"),
+        &post("/agent/v1/steps", body, "edge", f.edge, f.now, "nonce-one"),
     );
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["acknowledged"], 2, "{json}");
@@ -222,12 +246,19 @@ async fn a_repeated_batch_changes_nothing() {
     let body = batch("dns/one", start, 3);
     let first = send(
         &f.app,
-        &post("/agent/v1/steps", body.clone(), f.edge, f.now, "nonce-repeat"),
+        &post(
+            "/agent/v1/steps",
+            body.clone(),
+            "edge",
+            f.edge,
+            f.now,
+            "nonce-repeat",
+        ),
     );
     assert_eq!(first.0, StatusCode::OK, "{first:?}");
     let second = send(
         &f.app,
-        &post("/agent/v1/steps", body, f.edge, f.now, "nonce-repeat-2"),
+        &post("/agent/v1/steps", body, "edge", f.edge, f.now, "nonce-repeat-2"),
     );
     assert_eq!(second.0, StatusCode::OK, "{second:?}");
     assert_eq!(second.1["acknowledged"], first.1["acknowledged"]);
@@ -244,6 +275,7 @@ async fn a_bad_signature_is_refused() {
     let mut signed = post(
         "/agent/v1/steps",
         batch("dns/one", f.now - MINUTE, 1),
+        "edge",
         f.edge,
         f.now,
         "nonce-bad",
@@ -264,13 +296,32 @@ async fn an_unknown_key_is_refused() {
         &post(
             "/agent/v1/steps",
             batch("dns/one", f.now - MINUTE, 1),
-            other(),
+            "edge",
+            unknown_key(),
             f.now,
             "nonce-unknown",
         ),
     );
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
     assert!(json["error"].as_str().unwrap().contains("agent"), "{json}");
+}
+
+#[tokio::test]
+async fn a_batch_over_the_setting_is_refused() {
+    let f = fixture();
+    let body = batch("dns/one", f.now - 200 * MINUTE, 200);
+    let (status, json) = send(
+        &f.app,
+        &post("/agent/v1/steps", body, "edge", f.edge, f.now, "nonce-big"),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("over the 100 the server accepts"),
+        "{json}"
+    );
 }
 
 #[tokio::test]
@@ -282,6 +333,7 @@ async fn a_stale_timestamp_is_refused() {
         &post(
             "/agent/v1/steps",
             body.clone(),
+            "edge",
             f.edge,
             f.now - 3_600_000,
             "nonce-stale",
@@ -294,6 +346,7 @@ async fn a_stale_timestamp_is_refused() {
         &post(
             "/agent/v1/steps",
             body,
+            "edge",
             f.edge,
             f.now + 3_600_000,
             "nonce-future",
@@ -309,12 +362,12 @@ async fn a_replayed_nonce_is_refused() {
     let body = batch("dns/one", f.now - MINUTE, 1);
     let first = send(
         &f.app,
-        &post("/agent/v1/steps", body.clone(), f.edge, f.now, "nonce-replay"),
+        &post("/agent/v1/steps", body.clone(), "edge", f.edge, f.now, "nonce-replay"),
     );
     assert_eq!(first.0, StatusCode::OK, "{first:?}");
     let again = send(
         &f.app,
-        &post("/agent/v1/steps", body, f.edge, f.now, "nonce-replay"),
+        &post("/agent/v1/steps", body, "edge", f.edge, f.now, "nonce-replay"),
     );
     assert_eq!(again.0, StatusCode::CONFLICT, "{again:?}");
     assert!(again.1["error"].as_str().unwrap().contains("nonce"), "{again:?}");
@@ -325,7 +378,7 @@ async fn an_agent_only_gets_the_targets_its_tags_match() {
     let f = fixture();
     let (status, json) = send(
         &f.app,
-        &get("/agent/v1/assignment", f.edge, f.now, "nonce-assignment"),
+        &get("/agent/v1/assignment", "edge", f.edge, f.now, "nonce-assignment"),
     );
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["agent"], "edge");
@@ -344,7 +397,7 @@ async fn an_agent_only_gets_the_targets_its_tags_match() {
 
     let (status, json) = send(
         &f.app,
-        &get("/agent/v1/assignment", f.office, f.now, "nonce-office"),
+        &get("/agent/v1/assignment", "office", f.office, f.now, "nonce-office"),
     );
     assert_eq!(status, StatusCode::OK, "{json}");
     let paths: Vec<&str> = json["targets"]
@@ -364,6 +417,7 @@ async fn a_batch_for_a_target_the_agent_was_not_assigned_is_refused() {
         &post(
             "/agent/v1/steps",
             batch("web/site", f.now - MINUTE, 1),
+            "edge",
             f.edge,
             f.now,
             "nonce-not-mine",
@@ -384,6 +438,7 @@ async fn the_graph_shows_a_vantage_point_as_its_own_series() {
         &post(
             "/agent/v1/steps",
             batch("dns/one", start, 3),
+            "edge",
             f.edge,
             f.now,
             "nonce-graph",
@@ -394,7 +449,10 @@ async fn the_graph_shows_a_vantage_point_as_its_own_series() {
     let uri = format!("/api/graph/dns/one.svg?from={start}&to={}&w=640&h=200&vantage=1", f.now);
     let svg = graph(&f.app, &uri).await;
     assert!(svg.contains("dns/one@edge"), "the vantage point is named");
-    assert!(svg.contains("#80ed99"), "the vantage point has its own colour");
+    assert!(
+        svg.contains("#4cc9f0"),
+        "the vantage point has its own colour"
+    );
 
     let svg = graph(&f.app, &uri.replace("&vantage=1", "")).await;
     assert!(!svg.contains("dns/one@edge"), "a plain target is unchanged");
@@ -424,12 +482,19 @@ async fn refused_requests_are_logged_without_the_signature_or_the_key() {
     let f = fixture();
     let lines = crate::log_capture::capture();
     let body = batch("dns/one", f.now - MINUTE, 1);
-    let mut signed = post("/agent/v1/steps", body.clone(), f.edge, f.now, "nonce-log");
+    let mut signed = post("/agent/v1/steps", body.clone(), "edge", f.edge, f.now, "nonce-log");
     signed.break_signature = true;
     assert_eq!(send(&f.app, &signed).0, StatusCode::FORBIDDEN);
     let (status, _) = send(
         &f.app,
-        &post("/agent/v1/steps", body, other(), f.now, "nonce-log-2"),
+        &post(
+            "/agent/v1/steps",
+            body,
+            "edge",
+            unknown_key(),
+            f.now,
+            "nonce-log-2",
+        ),
     );
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 

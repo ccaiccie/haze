@@ -13,6 +13,19 @@ const COMPARE_COLOURS: [&str; MAX_COMPARE] = [
     "#4cc9f0", "#f72585", "#ffd166", "#80ed99", "#b388ff", "#ff9e40",
 ];
 
+pub fn vantage_of(target: &str, agent: &str) -> String {
+    format!("{target}@{agent}")
+}
+
+pub fn vantages(store: &Store, target: &str) -> io::Result<Vec<String>> {
+    let prefix = format!("{target}@");
+    Ok(store
+        .targets()?
+        .into_iter()
+        .filter(|t| t.starts_with(&prefix))
+        .collect())
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Point {
     pub t: i64,
@@ -461,37 +474,72 @@ pub fn compare_svg(list: &[Series], options: &GraphOptions) -> String {
         }
     }
     for (series, colour) in list.iter().zip(COMPARE_COLOURS) {
-        let mut path = String::new();
-        let mut pen_down = false;
-        let mut last_t = i64::MIN;
-        for p in &series.points {
-            let Some(median) = p.median else {
-                pen_down = false;
-                continue;
-            };
-            if last_t != i64::MIN && p.t - last_t > series.step * 2 {
-                pen_down = false;
-            }
-            let (x, w) = bucket_span(&plot, p.t, series.step);
-            let y = plot.y(median);
-            let _ = write!(
-                path,
-                "{}{:.1},{:.1}L{:.1},{:.1}",
-                if pen_down { "L" } else { "M" },
-                x,
-                y,
-                x + w,
-                y
-            );
-            pen_down = true;
-            last_t = p.t;
-        }
+        let path = vantage_median_path(series, &plot);
         let _ = write!(
             out,
             r#"<path d="{path}" fill="none" stroke="{colour}" stroke-width="2"/>"#
         );
     }
     out.push_str("</svg>");
+    out
+}
+
+fn vantage_median_path(series: &Series, plot: &Plot) -> String {
+    let mut path = String::new();
+    let mut pen_down = false;
+    let mut last_t = i64::MIN;
+    for p in &series.points {
+        let Some(median) = p.median else {
+            pen_down = false;
+            continue;
+        };
+        if last_t != i64::MIN && p.t - last_t > series.step * 2 {
+            pen_down = false;
+        }
+        let (x, w) = bucket_span(plot, p.t, series.step);
+        let y = plot.y(median);
+        let _ = write!(
+            path,
+            "{}{:.1},{:.1}L{:.1},{:.1}",
+            if pen_down { "L" } else { "M" },
+            x,
+            y,
+            x + w,
+            y
+        );
+        pen_down = true;
+        last_t = p.t;
+    }
+    path
+}
+
+pub fn vantage_svg(series: &Series, name: &str, colour: &str, options: &GraphOptions) -> String {
+    let plot = Plot {
+        frame: options.frame,
+        from: series.from,
+        to: series.to,
+        y_max: y_scale(series.points.iter()),
+        palette: &options.theme.palette(),
+    };
+    let mut out = String::new();
+    for p in &series.points {
+        if let (Some(low), Some(high)) = (p.p10, p.p90) {
+            let (x, w) = bucket_span(&plot, p.t, series.step);
+            let (y0, y1) = (plot.y(high), plot.y(low));
+            let _ = write!(
+                out,
+                r#"<rect x="{x:.1}" y="{y0:.1}" width="{w:.1}" height="{h:.1}" fill="{colour}" fill-opacity="0.13"><title>{name}</title></rect>"#,
+                h = (y1 - y0).max(0.6),
+                colour = colour,
+                name = escape(name),
+            );
+        }
+    }
+    let path = vantage_median_path(series, &plot);
+    let _ = write!(
+        out,
+        r#"<path d="{path}" fill="none" stroke="{colour}" stroke-width="2"/>"#
+    );
     out
 }
 

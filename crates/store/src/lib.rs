@@ -185,6 +185,10 @@ fn day_from_name(name: &str) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
+fn start_ms_of(record: &[u8]) -> i64 {
+    i64::from_le_bytes(record[8..16].try_into().unwrap())
+}
+
 pub fn encode(step: &Step) -> Vec<u8> {
     let mut payload = Vec::with_capacity(FIXED + step.rtts.len() * 4);
     payload.extend_from_slice(&step.start_ms.to_le_bytes());
@@ -303,6 +307,26 @@ pub fn check_path(target: &str) -> io::Result<()> {
 }
 
 impl Store {
+    pub fn contains(&self, target: &str, record: &[u8]) -> io::Result<bool> {
+        let day = day_of(start_ms_of(record));
+        match fs::read(self.day_file(target, day)) {
+            Ok(bytes) => Ok(read_records(&bytes)
+                .0
+                .iter()
+                .any(|step| encode(step) == record)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn append_raw(&mut self, target: &str, record: &[u8]) -> io::Result<()> {
+        let day = day_of(start_ms_of(record));
+        let file = self.writer(target, day)?;
+        let mut writer = BufWriter::new(file);
+        writer.write_all(record)?;
+        writer.flush()?;
+        Ok(())
+    }
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Store> {
         let root = root.into();
         fs::create_dir_all(&root)?;

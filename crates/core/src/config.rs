@@ -73,11 +73,34 @@ pub struct Web {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Agents {
+    #[serde(default)]
+    pub list: Vec<RawAgent>,
+    pub max_batch_steps: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RawAgent {
     pub name: String,
     pub public_key: String,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+impl Default for Agents {
+    fn default() -> Agents {
+        Agents {
+            list: Vec::new(),
+            max_batch_steps: None,
+        }
+    }
+}
+
+impl Agents {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -132,7 +155,7 @@ pub struct RawConfig {
     pub storage: Option<Storage>,
     pub web: Option<Web>,
     #[serde(default)]
-    pub agents: Vec<RawAgent>,
+    pub agents: Agents,
     #[serde(default)]
     pub notify: Vec<NotifyRoute>,
     #[serde(default)]
@@ -288,6 +311,7 @@ pub struct Config {
     pub show_addresses: ShowAddresses,
     pub agents: Vec<Agent>,
     pub agent_skew: Duration,
+    pub agent_max_batch_steps: usize,
     pub notify: Vec<NotifyRoute>,
     pub alerts: BTreeMap<String, Alert>,
     pub targets: Vec<Target>,
@@ -298,6 +322,7 @@ pub const MIN_STEP: Duration = Duration::from_secs(5);
 pub const MAX_PINGS: u32 = 20;
 pub const POLITE_CONNECTIONS_PER_MINUTE: f64 = 6.0;
 pub const DEFAULT_AGENT_SKEW: Duration = Duration::from_secs(300);
+pub const DEFAULT_AGENT_MAX_BATCH_STEPS: usize = 1000;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -436,7 +461,7 @@ impl Config {
             .transpose()?
             .unwrap_or_default();
         let mut agents = Vec::new();
-        for agent in &raw.agents {
+        for agent in &raw.agents.list {
             let bytes = decode_key(&agent.public_key)
                 .map_err(|e| format!("agent `{}` public_key: {e}", agent.name))?;
             if agents.iter().any(|a: &Agent| a.name == agent.name) {
@@ -460,6 +485,7 @@ impl Config {
             show_addresses,
             agents,
             agent_skew: DEFAULT_AGENT_SKEW,
+            agent_max_batch_steps: raw.agents.max_batch_steps.unwrap_or(DEFAULT_AGENT_MAX_BATCH_STEPS),
             notify: raw.notify,
             alerts,
             targets,
@@ -779,12 +805,13 @@ port = 22
             base64(pair.public_key().as_ref())
         };
         let text = format!(
-            "[[agents]]\nname = \"edge\"\npublic_key = \"{}\"\ntags = [\"dns\"]\n[targets.dns]\ntags = [\"dns\"]\n[targets.dns.one]\nhost = \"192.0.2.1\"\n[targets.web]\nurl = \"https://example.com/\"\ntags = [\"web\"]",
+            "[agents]\nmax_batch_steps = 5\n[[agents.list]]\nname = \"edge\"\npublic_key = \"{}\"\ntags = [\"dns\"]\n[targets.dns]\ntags = [\"dns\"]\n[targets.dns.one]\nhost = \"192.0.2.1\"\n[targets.web]\nurl = \"https://example.com/\"\ntags = [\"web\"]",
             key(1)
         );
         let config = Config::parse(&text).unwrap();
         let edge = config.agent("edge").unwrap();
         assert_eq!(edge.tags, ["dns"]);
+        assert_eq!(config.agent_max_batch_steps, 5);
         assert_eq!(
             config
                 .assigned_targets(edge)
@@ -797,25 +824,31 @@ port = 22
         assert!(edge.fingerprint().chars().all(|c| c.is_ascii_hexdigit()));
 
         assert!(
-            error_of(&format!("[[agents]]\nname = \"a\"\npublic_key = \"{}\"\nwobble = 1", key(2)))
-                .contains("wobble")
+            error_of(&format!("[agents]\nmax_batch_steps = 0\nwobble = 1")).contains("wobble")
         );
         assert!(
-            error_of("[[agents]]\nname = \"a\"").contains("public_key"),
+            error_of(&format!(
+                "[[agents.list]]\nname = \"a\"\npublic_key = \"{}\"\nwobble = 1",
+                key(2)
+            ))
+            .contains("wobble")
+        );
+        assert!(
+            error_of("[[agents.list]]\nname = \"a\"").contains("public_key"),
             "a missing key is an error"
         );
         assert!(
-            error_of("[[agents]]\nname = \"a\"\npublic_key = \"not base64!\"").contains("base64")
+            error_of("[[agents.list]]\nname = \"a\"\npublic_key = \"not base64!\"").contains("base64")
         );
-        assert!(error_of("[[agents]]\nname = \"a\"\npublic_key = \"AAAA\"").contains("bytes"));
+        assert!(error_of("[[agents.list]]\nname = \"a\"\npublic_key = \"AAAA\"").contains("bytes"));
         let twice = format!(
-            "[[agents]]\nname = \"a\"\npublic_key = \"{}\"\n[[agents]]\nname = \"a\"\npublic_key = \"{}\"",
+            "[[agents.list]]\nname = \"a\"\npublic_key = \"{}\"\n[[agents.list]]\nname = \"a\"\npublic_key = \"{}\"",
             key(3),
             key(3)
         );
         assert!(error_of(&twice).contains("listed twice"));
         let shared = format!(
-            "[[agents]]\nname = \"a\"\npublic_key = \"{}\"\n[[agents]]\nname = \"b\"\npublic_key = \"{}\"",
+            "[[agents.list]]\nname = \"a\"\npublic_key = \"{}\"\n[[agents.list]]\nname = \"b\"\npublic_key = \"{}\"",
             key(4),
             key(4)
         );
