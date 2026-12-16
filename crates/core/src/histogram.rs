@@ -40,7 +40,7 @@ impl Histogram {
     pub fn record(&mut self, value: Duration) {
         let nanos = value.as_nanos();
         let us = nanos as f64 / 1e3;
-        let index = if nanos % 1000 == 0 && nanos / 1000 < TABLE_US as u128 {
+        let index = if nanos.is_multiple_of(1000) && nanos / 1000 < TABLE_US as u128 {
             small_table()[(nanos / 1000) as usize] as i32
         } else {
             bucket_of(us)

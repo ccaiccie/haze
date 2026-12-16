@@ -48,17 +48,29 @@ effective settings as json with notify tokens redacted.
 
 ## Logging
 
-haze logs through the `log` facade to a small sink in `crates/cli/src/logging.rs`: `haze run`
-writes a rotating `haze.log` in the data directory (10 MB, one rotated file behind it) and echoes
-to stderr, every error carries its cause, a panic writes its location and backtrace, and a
-startup block records the version, the data directory and every configured probe. The level is
-set at start with `--log-level` or `HAZE_LOG` (off, error, warn, info, debug, trace) and the
-console with `--log-console` or `HAZE_LOG_CONSOLE`; the file keeps everything at or below its
-level. `haze log tail data`, `haze log export data` and `haze log level data` read the log from
-another shell: `path` prints where it is, `tail -n N` the last lines, `export` the whole file,
-`level` the level in use. Notify tokens are redacted from log lines. The 10 MB rotation keeps
-the disk use bounded; a step line is about 80 bytes, so a week at one target per minute is about
-600 KB.
+`haze run` writes a rotating log in the data directory and echoes to stderr. The library is
+picked from three maintained candidates for the file part: rotation by size with a kept count,
+a non blocking writer, a level set at start, and Linux, macOS and Windows.
+
+| Crate | Licence | Last release | Platforms | What it adds |
+| --- | --- | --- | --- | --- |
+| flexi_logger | MIT OR Apache-2.0 | 0.32.1, 2026-12-09 | Linux, macOS, Windows | size rotation with `KeepLogFiles`, `WriteMode::Async`, a format function per sink, a spec string per module |
+| log4rs | MIT OR Apache-2.0 | 1.4.0, 2025-09-05 | Linux, macOS, Windows | size and time rotation with delete roller, but a YAML or TOML config and a heavier dependency tree |
+| fern | MIT OR Apache-2.0 | 0.7.1, 2023-05-28 | any | tiny, but the level is fixed at init and it has no rotation |
+
+The pick is flexi_logger: it is the only one of the three that rotates by size with a kept
+count, writes from a background thread and formats each line through a function, which is where
+redaction happens. `crates/cli/src/logging.rs` keeps only what no library gives: the panic hook,
+the redaction wrapper, the startup block and the `log` commands.
+
+`haze run` writes `haze_rCURRENT.log` in the data directory (10 MB, three rotated files kept)
+and echoes to stderr. The level is set at start with `--log-level` or `HAZE_LOG` (off, error,
+warn, info, debug, trace) and the console with `--log-console` or `HAZE_LOG_CONSOLE`. Every
+error carries its cause, a panic writes its location and backtrace, and the startup block
+records the version, the data directory and every configured probe. Notify tokens are redacted
+from log lines. `haze log path|tail|export|level` reads the log from another shell: `path`
+prints where it is, `tail -n N` the last lines, `export` the whole file, `level` the level in
+use. A step line is about 80 bytes, so a week at one target per minute is about 600 KB.
 
 ## Dashboard
 

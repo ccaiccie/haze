@@ -565,9 +565,7 @@ mod tests {
         crate::logging::set_console_level(log::LevelFilter::Off);
         crate::logging::init(&dir, log::LevelFilter::Trace);
         log::info!("notify https://ntfy.sh/x failed with canary-token-9999");
-        crate::logging::flush();
-        let path = crate::logging::log_path(&dir);
-        let mut text = String::new();
+        let path = crate::logging::log_path(&dir);        let mut text = String::new();
         for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(20));
             text = std::fs::read_to_string(&path).unwrap_or_default();

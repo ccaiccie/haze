@@ -83,22 +83,16 @@ pub fn init(data_dir: &Path, level: LevelFilter) {
     }
 }
 
-pub fn flush() {
-    if let Some(handle) = HANDLE.lock().unwrap().as_mut() {
-        handle.flush();
-    }
-}
-
 pub fn redact(text: &str) -> String {
     let mut out = text.to_string();
     for secret in SECRET.lock().unwrap().iter() {
         out = out.replace(secret, "[redacted]");
     }
     for key in SECRET_KEYS {
-        if let Ok(secret) = std::env::var(key) {
-            if !secret.is_empty() {
-                out = out.replace(&secret, "[redacted]");
-            }
+        if let Ok(secret) = std::env::var(key)
+            && !secret.is_empty()
+        {
+            out = out.replace(&secret, "[redacted]");
         }
     }
     out
