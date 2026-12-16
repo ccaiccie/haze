@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use haze_core::{Histogram, Step};
 
-const DAY_MS: i64 = 86_400_000;
+pub const DAY_MS: i64 = 86_400_000;
 const BIN_MS: i64 = 1_800_000;
 const ROLLUP_EXTENSION: &str = "hzs";
 const OLD_ROLLUP_EXTENSIONS: [&str; 1] = ["hzr"];

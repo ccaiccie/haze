@@ -71,18 +71,24 @@ and every configured probe. Notify tokens are redacted from log lines. `haze log
 path|tail|export|level` reads the log from another shell: `path` prints where it is, `tail -n N`
 the last lines, `export` the whole file, `level` the level in use.
 
-The rotation figures are measured, not chosen. A run of two targets (loopback ICMP every 10 s
-and 1.1.1.1 every 60 s) writes 878 bytes a minute, a run with a failing probe 1073, so the
-shipped figure is the larger of the two. One file holds that rate over a week, rounded up to the
-log directory's `st_blksize` read at run time, which is 10817536 bytes on a 4096 block file
-system, and the kept count is that week over one file. Repeat the measurement with
+The rotation size is measured, the retention window is a setting. A run of two targets (loopback
+ICMP every 10 s and 1.1.1.1 every 60 s) writes 878 bytes a minute, a run with a failing probe
+1073, so the shipped rate is the larger of the two. One file covers one day (the span of a store
+day file) at that rate, rounded up to the log directory's `st_blksize` read at run time, which is
+1548288 bytes on a 4096 block file system. `[storage] log_retention` (a duration such as `30d`)
+sets how far back the log reaches. haze keeps the window over one file's span, rounded up, as
+rotated files, plus the file being written, so a rotation never cuts into the window. The default
+is `7d`, a default to change rather than a measurement: a week covers a failure noticed after a
+weekend, which is the longest gap we expect between a fault and someone reading the log. `haze
+check` prints the window, the file size and the kept count. Repeat the rate measurement with
 
 ```
 for i in 1 2 3; do rm -rf /tmp/haze-measure/d$i; timeout 70 haze run haze.toml --no-web --data /tmp/haze-measure/d$i --for 60s; stat -c %s /tmp/haze-measure/d$i/haze_rCURRENT.log; done
 ```
 
-and the test `the_rotation_figures_stay_inside_the_measured_spread` fails when the shipped rate
-falls outside the observed spread or the derived figures no longer hold a week.
+and the test `kept_logs_hold_the_window_plus_the_current_file` fails when the shipped rate falls
+outside the observed spread or the kept files no longer hold a day, a month or the default
+window plus the current file.
 
 ## Dashboard
 
@@ -159,6 +165,7 @@ timeout = "2s"
 
 [storage]
 dir = "/var/lib/haze"
+log_retention = "7d"
 
 [web]
 listen = "127.0.0.1:8480"

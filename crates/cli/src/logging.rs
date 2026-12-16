@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use flexi_logger::{
-    Cleanup, Criterion, FileSpec, Logger, Naming, WriteMode,
-};
+use flexi_logger::{Cleanup, Criterion, FileSpec, Logger, Naming, WriteMode};
 use log::LevelFilter;
 
 pub const LOG_FILE: &str = "haze_rCURRENT.log";
@@ -20,24 +19,41 @@ pub const MEASURED_SPREAD: (u64, u64) = (878, 1073);
 
 pub fn block_size(dir: &Path) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::metadata(dir)?.blksize())
+    let existing = dir
+        .ancestors()
+        .find(|p| p.exists())
+        .unwrap_or(Path::new("."));
+    Ok(std::fs::metadata(existing)?.blksize())
 }
 
-pub fn rotate_window() -> std::time::Duration {
-    std::time::Duration::from_secs(604800)
+pub const FILE_SPAN: Duration = Duration::from_millis(haze_store::DAY_MS as u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rotation {
+    pub window: Duration,
+    pub file_span: Duration,
+    pub file_bytes: u64,
+    pub rotated_files: usize,
+    pub kept_files: usize,
 }
 
-pub fn rotate_bytes(dir: &Path) -> u64 {
-    let burst = MEASURED_BYTES_PER_MINUTE * rotate_window().as_secs() / 60;
-    let block = block_size(dir).unwrap_or(4096).max(1);
-    burst.div_ceil(block) * block
+impl Rotation {
+    pub fn plan(dir: &Path, window: Duration) -> Rotation {
+        let file_span = FILE_SPAN.min(window).max(Duration::from_millis(1));
+        let burst =
+            (MEASURED_BYTES_PER_MINUTE as u128 * file_span.as_millis()).div_ceil(60_000) as u64;
+        let block = block_size(dir).unwrap_or(4096).max(1);
+        let rotated_files = window.as_millis().div_ceil(file_span.as_millis()) as usize;
+        Rotation {
+            window,
+            file_span,
+            file_bytes: burst.div_ceil(block).max(1) * block,
+            rotated_files,
+            kept_files: rotated_files + 1,
+        }
+    }
 }
 
-pub fn rotate_files(dir: &Path) -> usize {
-    let per_file = rotate_bytes(dir).max(1) as f64;
-    let week = MEASURED_BYTES_PER_MINUTE as f64 * 60.0 * 24.0 * 7.0;
-    (week / per_file).ceil() as usize
-}
 pub fn add_secret(secret: &str) {
     if !secret.is_empty() {
         SECRET.lock().unwrap().push(secret.to_string());
@@ -69,23 +85,23 @@ pub fn log_path(data_dir: &Path) -> PathBuf {
     data_dir.join(LOG_FILE)
 }
 
-pub fn init(data_dir: &Path, level: LevelFilter) {
+pub fn init(data_dir: &Path, level: LevelFilter, retention: Duration) {
+    let rotation = Rotation::plan(data_dir, retention);
     let file_spec = FileSpec::default()
         .directory(data_dir)
         .basename("haze")
         .suffix("log");
-    let spec = format!(
-        "haze={level},haze_web={level},haze_probe={level},haze_store={level},step={level}"
-    );
+    let spec =
+        format!("haze={level},haze_web={level},haze_probe={level},haze_store={level},step={level}");
     let logger = Logger::try_with_str(spec)
         .unwrap_or_else(|_| Logger::try_with_str(format!("haze={level}")).unwrap());
     let started = logger
         .log_to_file(file_spec)
         .write_mode(WriteMode::Async)
         .rotate(
-            Criterion::Size(rotate_bytes(data_dir)),
+            Criterion::Size(rotation.file_bytes),
             Naming::Timestamps,
-            Cleanup::KeepLogFiles(rotate_files(data_dir)),
+            Cleanup::KeepLogFiles(rotation.rotated_files),
         )
         .format_for_files(|w, now, record| {
             let line = format!("{} {}", now.format("%Y-%m-%d %H:%M:%S"), record.args());
@@ -95,7 +111,12 @@ pub fn init(data_dir: &Path, level: LevelFilter) {
             if record.level() > *CONSOLE.lock().unwrap() {
                 return Ok(());
             }
-            let line = format!("{} {} {}", now.format("%H:%M:%S"), record.level(), record.args());
+            let line = format!(
+                "{} {} {}",
+                now.format("%H:%M:%S"),
+                record.level(),
+                record.args()
+            );
             writeln!(w, "{}", redact(&line))
         })
         .start();
@@ -155,28 +176,40 @@ mod tests {
     }
 
     #[test]
-    fn the_rotation_figures_stay_inside_the_measured_spread() {
+    fn kept_logs_hold_the_window_plus_the_current_file() {
         let dir = std::env::temp_dir();
         let block = block_size(&dir).expect("the temp dir has a block size");
-        assert!(block.is_power_of_two(), "block size {block} is not a power of two");
+        assert!(
+            block.is_power_of_two(),
+            "block size {block} is not a power of two"
+        );
         let (low, high) = MEASURED_SPREAD;
         assert!(
             MEASURED_BYTES_PER_MINUTE >= low && MEASURED_BYTES_PER_MINUTE <= high,
             "the shipped {} bytes a minute is outside the measured {low} to {high}",
             MEASURED_BYTES_PER_MINUTE
         );
-        let bytes = rotate_bytes(&dir);
-        assert!(bytes.is_multiple_of(block), "{bytes} is not a multiple of the {block} block");
-        let week = MEASURED_BYTES_PER_MINUTE * 60 * 24 * 7;
-        let floor = (week / 7).max(MEASURED_BYTES_PER_MINUTE);
-        assert!(
-            bytes >= floor && bytes <= week + block,
-            "one file holds {bytes}, the measured week is {week}"
-        );
-        let files = rotate_files(&dir);
-        assert!(
-            (files as u64) * bytes >= week,
-            "{files} files of {bytes} cannot hold a measured week of {week}"
-        );
+        let day = Duration::from_secs(86_400);
+        for window in [day, day * 30, haze_core::config::DEFAULT_LOG_RETENTION] {
+            let plan = Rotation::plan(&dir, window);
+            assert!(plan.file_bytes.is_multiple_of(block), "{plan:?}");
+            let span_bytes = MEASURED_BYTES_PER_MINUTE * plan.file_span.as_secs() / 60;
+            assert!(
+                plan.file_bytes >= span_bytes,
+                "{plan:?} cannot hold {span_bytes}"
+            );
+            let held = plan.file_span * plan.rotated_files as u32;
+            assert!(
+                held >= window,
+                "{plan:?} holds {held:?}, less than the window"
+            );
+            assert!(
+                held - plan.file_span < window,
+                "{plan:?} keeps a file more than the window needs"
+            );
+            assert_eq!(plan.kept_files, plan.rotated_files + 1, "{plan:?}");
+        }
+        assert_eq!(Rotation::plan(&dir, day).kept_files, 2);
+        assert_eq!(Rotation::plan(&dir, day * 30).kept_files, 31);
     }
 }

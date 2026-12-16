@@ -60,6 +60,7 @@ pub struct AlertRule {
 pub struct Storage {
     pub dir: String,
     pub retention_days: Option<u32>,
+    pub log_retention: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -257,6 +258,7 @@ impl Target {
 pub struct Config {
     pub storage_dir: String,
     pub retention_days: u32,
+    pub log_retention: Duration,
     pub listen: Option<String>,
     pub show_addresses: ShowAddresses,
     pub notify: Vec<NotifyRoute>,
@@ -264,6 +266,7 @@ pub struct Config {
     pub targets: Vec<Target>,
 }
 
+pub const DEFAULT_LOG_RETENTION: Duration = Duration::from_secs(7 * 86_400);
 pub const MIN_STEP: Duration = Duration::from_secs(5);
 pub const MAX_PINGS: u32 = 20;
 pub const POLITE_CONNECTIONS_PER_MINUTE: f64 = 6.0;
@@ -355,7 +358,19 @@ impl Config {
         let storage = raw.storage.unwrap_or(Storage {
             dir: "data".into(),
             retention_days: None,
+            log_retention: None,
         });
+        let log_retention = match storage.log_retention.as_deref() {
+            None => DEFAULT_LOG_RETENTION,
+            Some(text) => {
+                let window =
+                    parse_duration(text).map_err(|e| format!("[storage] log_retention: {e}"))?;
+                if window.is_zero() {
+                    return Err("[storage] log_retention must be longer than zero".into());
+                }
+                window
+            }
+        };
         for route in &raw.notify {
             if !matches!(route.kind.as_str(), "webhook" | "ntfy") {
                 return Err(format!(
@@ -377,6 +392,7 @@ impl Config {
         Ok(Config {
             storage_dir: storage.dir,
             retention_days: storage.retention_days.unwrap_or(400),
+            log_retention,
             listen: raw.web.and_then(|w| w.listen),
             show_addresses,
             notify: raw.notify,
@@ -723,6 +739,7 @@ port = 22
 
         assert_eq!(config.storage_dir, "/var/lib/haze");
         assert_eq!(config.retention_days, 400);
+        assert_eq!(config.log_retention, DEFAULT_LOG_RETENTION);
         assert_eq!(config.alerts["loss"].policy.clear_after, 2);
         assert!(matches!(
             config.alerts["slow"].matcher,
@@ -989,5 +1006,19 @@ step = "30s"
             error_of("[targets.a]\nhost = \"x\"\n[targets.a.b]\nhost = \"y\"")
                 .contains("cannot also hold")
         );
+    }
+
+    #[test]
+    fn log_retention_is_a_storage_duration() {
+        let config = Config::parse("[storage]\ndir = \"d\"\nlog_retention = \"30d\"").unwrap();
+        assert_eq!(config.log_retention, Duration::from_secs(30 * 86_400));
+        assert!(
+            error_of("[storage]\ndir = \"d\"\nlog_retention = \"2 weeks\"")
+                .contains("log_retention")
+        );
+        assert!(
+            error_of("[storage]\ndir = \"d\"\nlog_retention = \"0s\"").contains("longer than zero")
+        );
+        assert!(error_of("[storage]\ndir = \"d\"\nlog_keep = \"1d\"").contains("log_keep"));
     }
 }

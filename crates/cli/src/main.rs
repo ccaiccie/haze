@@ -152,7 +152,8 @@ fn main() -> Result<()> {
         .with_context(|| format!("--log-console {}", cli.log_console))?;
     let runtime = tokio::runtime::Runtime::new()?;
     match cli.command {
-        Command::Ping {            host,
+        Command::Ping {
+            host,
             count,
             interval,
             timeout,
@@ -235,7 +236,7 @@ fn main() -> Result<()> {
                 .clone()
                 .unwrap_or_else(|| PathBuf::from(&config.storage_dir));
             logging::set_console_level(console);
-            logging::init(&data_dir, filter);
+            logging::init(&data_dir, filter, config.log_retention);
             for warning in config.warnings() {
                 log::warn!("{warning}");
             }
@@ -274,6 +275,14 @@ fn startup_block(config: &Config, data_dir: &std::path::Path) {
         config.notify.len(),
         data_dir.display(),
         config.retention_days,
+    );
+    let rotation = logging::Rotation::plan(data_dir, config.log_retention);
+    log::info!(
+        "log in {} kept {}s: {} rotated files of {} bytes plus the current one",
+        logging::log_path(data_dir).display(),
+        rotation.window.as_secs(),
+        rotation.rotated_files,
+        rotation.file_bytes,
     );
     for target in &config.targets {
         let what = target
@@ -329,7 +338,10 @@ fn log_command(action: LogCommand) -> Result<()> {
             };
             match value {
                 None => {
-                    println!("level {current} in {}; set it with --log-level or HAZE_LOG", path.display());
+                    println!(
+                        "level {current} in {}; set it with --log-level or HAZE_LOG",
+                        path.display()
+                    );
                     Ok(())
                 }
                 Some(text) => {
@@ -366,10 +378,25 @@ pub fn load(path: &PathBuf) -> Result<Config> {
     Config::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
 }
 
+fn log_json(config: &Config) -> serde_json::Value {
+    let rotation = logging::Rotation::plan(
+        std::path::Path::new(&config.storage_dir),
+        config.log_retention,
+    );
+    serde_json::json!({
+        "retention_secs": rotation.window.as_secs(),
+        "file_span_secs": rotation.file_span.as_secs(),
+        "file_bytes": rotation.file_bytes,
+        "rotated_files": rotation.rotated_files,
+        "kept_files": rotation.kept_files,
+    })
+}
+
 fn config_json(config: &Config) -> serde_json::Value {
     serde_json::json!({
         "storage_dir": config.storage_dir,
         "retention_days": config.retention_days,
+        "log": log_json(config),
         "listen": config.listen,
         "show_addresses": format!("{:?}", config.show_addresses).to_lowercase(),
         "notify": config.notify.iter().map(|r| serde_json::json!({
@@ -411,6 +438,18 @@ pub fn describe(config: &Config) -> String {
         config.storage_dir,
         config.retention_days,
     );
+    let rotation = logging::Rotation::plan(
+        std::path::Path::new(&config.storage_dir),
+        config.log_retention,
+    );
+    out.push_str(&format!(
+        "log kept {}s: {} files of {} bytes, each {}s, plus the current one, {} in all\n",
+        rotation.window.as_secs(),
+        rotation.rotated_files,
+        rotation.file_bytes,
+        rotation.file_span.as_secs(),
+        rotation.kept_files,
+    ));
     for t in &config.targets {
         let what = t.url.as_deref().or(t.host.as_deref()).unwrap_or_default();
         let port = t.port.map(|p| format!(":{p}")).unwrap_or_default();
@@ -537,6 +576,8 @@ mod tests {
         let text = describe(&config);
         assert!(text.contains("warning: target `ssh`"), "{text}");
         assert!(text.contains("every 60s x3"), "{text}");
+        assert!(text.contains("log kept 604800s: 7 files of "), "{text}");
+        assert!(text.contains("plus the current one, 8 in all"), "{text}");
     }
 
     #[test]
@@ -563,9 +604,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         crate::logging::add_secret("canary-token-9999");
         crate::logging::set_console_level(log::LevelFilter::Off);
-        crate::logging::init(&dir, log::LevelFilter::Trace);
+        crate::logging::init(
+            &dir,
+            log::LevelFilter::Trace,
+            haze_core::config::DEFAULT_LOG_RETENTION,
+        );
         log::info!("notify https://ntfy.sh/x failed with canary-token-9999");
-        let path = crate::logging::log_path(&dir);        let mut text = String::new();
+        let path = crate::logging::log_path(&dir);
+        let mut text = String::new();
         for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(20));
             text = std::fs::read_to_string(&path).unwrap_or_default();
