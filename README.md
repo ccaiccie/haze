@@ -63,14 +63,26 @@ count, writes from a background thread and formats each line through a function,
 redaction happens. `crates/cli/src/logging.rs` keeps only what no library gives: the panic hook,
 the redaction wrapper, the startup block and the `log` commands.
 
-`haze run` writes `haze_rCURRENT.log` in the data directory (10 MB, three rotated files kept)
-and echoes to stderr. The level is set at start with `--log-level` or `HAZE_LOG` (off, error,
-warn, info, debug, trace) and the console with `--log-console` or `HAZE_LOG_CONSOLE`. Every
-error carries its cause, a panic writes its location and backtrace, and the startup block
-records the version, the data directory and every configured probe. Notify tokens are redacted
-from log lines. `haze log path|tail|export|level` reads the log from another shell: `path`
-prints where it is, `tail -n N` the last lines, `export` the whole file, `level` the level in
-use. A step line is about 80 bytes, so a week at one target per minute is about 600 KB.
+`haze run` writes `haze_rCURRENT.log` in the data directory and echoes to stderr. The level is
+set at start with `--log-level` or `HAZE_LOG` (off, error, warn, info, debug, trace) and the
+console with `--log-console` or `HAZE_LOG_CONSOLE`. Every error carries its cause, a panic
+writes its location and backtrace, and the startup block records the version, the data directory
+and every configured probe. Notify tokens are redacted from log lines. `haze log
+path|tail|export|level` reads the log from another shell: `path` prints where it is, `tail -n N`
+the last lines, `export` the whole file, `level` the level in use.
+
+The rotation figures are measured, not chosen. A run of two targets (loopback ICMP every 10 s
+and 1.1.1.1 every 60 s) writes 878 bytes a minute, a run with a failing probe 1073, so the
+shipped figure is the larger of the two. One file holds that rate over a week, rounded up to the
+log directory's `st_blksize` read at run time, which is 10817536 bytes on a 4096 block file
+system, and the kept count is that week over one file. Repeat the measurement with
+
+```
+for i in 1 2 3; do rm -rf /tmp/haze-measure/d$i; timeout 70 haze run haze.toml --no-web --data /tmp/haze-measure/d$i --for 60s; stat -c %s /tmp/haze-measure/d$i/haze_rCURRENT.log; done
+```
+
+and the test `the_rotation_figures_stay_inside_the_measured_spread` fails when the shipped rate
+falls outside the observed spread or the derived figures no longer hold a week.
 
 ## Dashboard
 
