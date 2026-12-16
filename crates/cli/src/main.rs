@@ -147,15 +147,12 @@ fn main() -> Result<()> {
     let filter = logging::parse_level(&cli.log_level)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("--log-level {}", cli.log_level))?;
-    logging::set_level(filter);
     let console = logging::parse_level(&cli.log_console)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("--log-console {}", cli.log_console))?;
-    logging::set_console_level(console);
     let runtime = tokio::runtime::Runtime::new()?;
     match cli.command {
-        Command::Ping {
-            host,
+        Command::Ping {            host,
             count,
             interval,
             timeout,
@@ -234,14 +231,13 @@ fn main() -> Result<()> {
                     logging::add_secret(token);
                 }
             }
-            for warning in config.warnings() {
-                log::warn!("{warning}");
-            }
             let data_dir = data
                 .clone()
                 .unwrap_or_else(|| PathBuf::from(&config.storage_dir));
-            if let Err(e) = logging::init(&data_dir, logging::console_level()) {
-                log::error!("starting the log in {} failed: {e}", data_dir.display());
+            logging::set_console_level(console);
+            logging::init(&data_dir, filter);
+            for warning in config.warnings() {
+                log::warn!("{warning}");
             }
             if let Some(data) = data {
                 config.storage_dir = data.display().to_string();
@@ -566,15 +562,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("haze-canary-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::logging::add_secret("canary-token-9999");
-        let path = crate::logging::init(&dir, log::LevelFilter::Off).unwrap();
+        crate::logging::set_console_level(log::LevelFilter::Off);
+        crate::logging::init(&dir, log::LevelFilter::Trace);
         log::info!("notify https://ntfy.sh/x failed with canary-token-9999");
-        log::set_max_level(log::LevelFilter::Off);
-        let text = std::fs::read_to_string(&path).unwrap();
+        crate::logging::flush();
+        let path = crate::logging::log_path(&dir);
+        let mut text = String::new();
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            text = std::fs::read_to_string(&path).unwrap_or_default();
+            if !text.is_empty() {
+                break;
+            }
+        }
         assert!(!text.contains("canary-token-9999"), "{text}");
         assert!(text.contains("[redacted]"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
     #[test]
     fn shipped_examples_parse() {
         for text in [
