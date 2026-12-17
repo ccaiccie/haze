@@ -160,6 +160,11 @@ A remote vantage point is an agent the server allowlists by Ed25519 public key. 
 stored in `<storage dir>/<target path>@<agent>/` and drawn as one more series on the target's
 graph. A target with no agents is unchanged.
 
+On the remote host: `haze agent keygen --out agent.key` prints the public key for the allowlist,
+then `haze agent run --server http://HOST:8480 --name NAME --key agent.key --data agent-data`
+fetches the assignment, probes, stores steps locally and pushes them. After an outage it back
+fills from the server's acknowledged cursor.
+
 ```toml
 [agents]
 max_batch_steps = 1000
