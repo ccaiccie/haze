@@ -190,13 +190,13 @@ Refusals: 400 malformed headers, 401 unknown agent or no signature, 403 bad sign
 timestamp, and a batch for a target the agent is not assigned, 409 replayed nonce. Each is logged with its
 reason and never with the signature or key bytes.
 
-Signing uses `ring` (already a dependency for TLS), so the build gained nothing:
+Signing uses `ring`, which `haze-core`, `rustls` and `rustls-webpki` already pull in (`cargo tree -i ring`), so the build gained no crate. Candidates, read from crates.io on 2026-12-17:
 
-| Candidate | Licence | Version | Last release | Platforms | Build cost |
-|---|---|---|---|---|---|
-| ring | ISC and OpenSSL style | 0.17 | 2025 | Linux, macOS, Windows, musl | none, already built |
-| ed25519-dalek | BSD-3-Clause | 2.x | 2025 | pure Rust, all | one more crate tree |
-| ed25519-compact | MIT | 2.x | 2025 | pure Rust, all | small |
+| Candidate | Licence | Version | Last release |
+|---|---|---|---|
+| ring | Apache-2.0 AND ISC | 0.17.14 | 2025-03-11 |
+| ed25519-dalek | BSD-3-Clause | 3.0.0 | 2026-07-06 |
+| ed25519-compact | MIT | 2.6.1 | 2026-11-07 |
 
 ## Config
 
