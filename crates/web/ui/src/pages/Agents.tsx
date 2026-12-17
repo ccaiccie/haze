@@ -41,7 +41,8 @@ export function AgentsPage() {
             {agent.last_ms === null ? "never reported" : `last report ${ago(agent.last_ms, data.now)}`}
           </div>
           {agent.vantages.length ? (
-            <table class="incidents">
+            <div class="scroll-x">
+            <table class="vantages">
               <thead>
                 <tr>
                   <th>Target</th>
@@ -71,6 +72,7 @@ export function AgentsPage() {
                 ))}
               </tbody>
             </table>
+            </div>
           ) : (
             <p class="muted">No targets match its tags.</p>
           )}
