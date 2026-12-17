@@ -6,6 +6,7 @@ import type { LiveEvent, TargetView } from "./types";
 import { TreePage } from "./pages/Tree";
 import { TargetPage } from "./pages/Target";
 import { ComparePage } from "./pages/Compare";
+import { AgentsPage } from "./pages/Agents";
 import { IncidentsPage } from "./pages/Incidents";
 import icon from "./icon.svg";
 
@@ -20,6 +21,7 @@ const NAV: Array<[Route["page"], string, Route]> = [
   ["tree", "Targets", { page: "tree", tag: null }],
   ["compare", "Compare", { page: "compare", targets: [] }],
   ["incidents", "Incidents", { page: "incidents" }],
+  ["agents", "Agents", { page: "agents" }],
 ];
 
 export function App() {
@@ -137,6 +139,8 @@ export function App() {
         return <ComparePage chosen={route.targets} />;
       case "incidents":
         return <IncidentsPage />;
+      case "agents":
+        return <AgentsPage />;
       case "tree":
         return <TreePage tag={route.tag} />;
     }

@@ -80,6 +80,7 @@ pub fn router(hub: Arc<Hub>) -> std::io::Result<Router> {
         )
         .route("/icon.svg", get(|| async { asset("image/svg+xml", ICON) }))
         .route("/api/targets", get(targets))
+        .route("/api/agents", get(agents))
         .route("/api/series/{*target}", get(series))
         .route("/api/graph/{*file}", get(graph))
         .route("/api/compare/{file}", get(compare))
@@ -441,6 +442,73 @@ struct TargetView {
     active: Vec<String>,
     last: Option<hub::LastStep>,
     backoff: Option<hub::BackingOff>,
+}
+
+const AGENT_WINDOW_MS: i64 = 3 * 3600 * 1000;
+
+#[derive(serde::Serialize)]
+struct VantageView {
+    target: String,
+    series: String,
+    last_ms: Option<i64>,
+    sent: u64,
+    received: u64,
+}
+
+#[derive(serde::Serialize)]
+struct AgentView {
+    name: String,
+    fingerprint: String,
+    tags: Vec<String>,
+    last_ms: Option<i64>,
+    vantages: Vec<VantageView>,
+}
+
+async fn agents(State(app): State<App>) -> Reply {
+    let store = app.store.clone();
+    let hub = app.hub.clone();
+    let now = now_ms();
+    let list = tokio::task::spawn_blocking(move || {
+        let store = store.lock().unwrap();
+        let config = hub.config();
+        config
+            .agents
+            .iter()
+            .map(|agent| {
+                let vantages: Vec<VantageView> = config
+                    .assigned_targets(agent)
+                    .into_iter()
+                    .map(|t| {
+                        let series = graph::vantage_of(&t.path, &agent.name);
+                        let steps = store
+                            .steps(&series, now - AGENT_WINDOW_MS, now + 1)
+                            .unwrap_or_default();
+                        VantageView {
+                            target: t.path.clone(),
+                            last_ms: steps.last().map(|s| s.start_ms),
+                            sent: steps.iter().map(|s| s.rtts.len() as u64).sum(),
+                            received: steps
+                                .iter()
+                                .map(|s| s.rtts.iter().flatten().count() as u64)
+                                .sum(),
+                            series,
+                        }
+                    })
+                    .collect();
+                AgentView {
+                    name: agent.name.clone(),
+                    fingerprint: agent.fingerprint(),
+                    tags: agent.tags.clone(),
+                    last_ms: vantages.iter().filter_map(|v| v.last_ms).max(),
+                    vantages,
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let body = serde_json::json!({ "agents": list, "now": now }).to_string();
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
 async fn targets(State(app): State<App>) -> impl IntoResponse {

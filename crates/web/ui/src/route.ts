@@ -19,7 +19,8 @@ export type Route =
   | { page: "tree"; tag: string | null }
   | { page: "target"; target: string }
   | { page: "compare"; targets: string[] }
-  | { page: "incidents" };
+  | { page: "incidents" }
+  | { page: "agents" };
 
 export function defaultRange(): Range {
   return { span: RANGES[0]![1], to: null };
@@ -46,6 +47,7 @@ export function parseHash(hash: string, current: Range): { route: Route; range: 
     return { route: { page: "compare", targets }, range };
   }
   if (path === "/incidents") return { route: { page: "incidents" }, range };
+  if (path === "/agents") return { route: { page: "agents" }, range };
   return { route: { page: "tree", tag: params.get("tag") }, range };
 }
 
@@ -66,6 +68,8 @@ export function routePath(route: Route): string {
       return "/compare";
     case "incidents":
       return "/incidents";
+    case "agents":
+      return "/agents";
     case "tree":
       return "/";
   }

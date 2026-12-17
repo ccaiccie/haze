@@ -453,6 +453,43 @@ async fn the_graph_shows_a_vantage_point_as_its_own_series() {
     assert!(!svg.contains("dns/one@edge"), "a plain target is unchanged");
 }
 
+#[tokio::test]
+async fn the_agents_view_lists_each_agent_with_its_series_per_target() {
+    let f = fixture();
+    let start = f.now - 3 * MINUTE;
+    let (status, _) = send(
+        &f.app,
+        &post("/agent/v1/steps", batch("dns/one", start, 3), "edge", f.edge, f.now, "nonce-view"),
+    );
+    assert_eq!(status, StatusCode::OK);
+    let response = f
+        .app
+        .clone()
+        .oneshot(Request::builder().uri("/api/agents").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let agents = json["agents"].as_array().unwrap();
+    let names: Vec<&str> = agents.iter().map(|a| a["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["edge", "office"], "{json}");
+    let edge = &agents[0];
+    assert!(edge["fingerprint"].as_str().unwrap().len() > 8);
+    let series: Vec<&str> = edge["vantages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["series"].as_str().unwrap())
+        .collect();
+    assert_eq!(series, ["dns/one@edge", "dns/two@edge"], "{json}");
+    assert_eq!(edge["vantages"][0]["sent"], 15);
+    assert_eq!(edge["vantages"][0]["received"], 12);
+    assert!(edge["vantages"][0]["last_ms"].is_number());
+    assert!(edge["vantages"][1]["last_ms"].is_null());
+    assert!(agents[1]["last_ms"].is_null());
+}
+
 async fn graph(app: &axum::Router, uri: &str) -> String {
     let response = app
         .clone()

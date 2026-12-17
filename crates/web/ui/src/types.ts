@@ -34,6 +34,27 @@ export interface TargetView {
   backoff: BackingOff | null;
 }
 
+export interface VantageView {
+  target: string;
+  series: string;
+  last_ms: number | null;
+  sent: number;
+  received: number;
+}
+
+export interface AgentView {
+  name: string;
+  fingerprint: string;
+  tags: string[];
+  last_ms: number | null;
+  vantages: VantageView[];
+}
+
+export interface AgentsResponse {
+  agents: AgentView[];
+  now: number;
+}
+
 export interface TargetsResponse {
   targets: TargetView[];
   now: number;

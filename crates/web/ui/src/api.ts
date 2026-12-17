@@ -1,4 +1,4 @@
-import type { AlertsResponse, LiveEvent, Series, TargetsResponse } from "./types";
+import type { AgentsResponse, AlertsResponse, LiveEvent, Series, TargetsResponse } from "./types";
 
 export const encodePath = (path: string): string => path.split("/").map(encodeURIComponent).join("/");
 
@@ -37,6 +37,7 @@ function graphParams(q: GraphQuery): string {
 
 export const api = {
   targets: () => json<TargetsResponse>("/api/targets"),
+  agents: () => json<AgentsResponse>("/api/agents"),
   series: (target: string, w: Window, width: number) =>
     json<Series>(`/api/series/${encodePath(target)}?from=${w.from}&to=${w.to}&w=${width}&tz=${new Date().getTimezoneOffset()}`),
   alerts: (target?: string) => json<AlertsResponse>(target ? `/api/alerts?target=${encodeURIComponent(target)}` : "/api/alerts"),
