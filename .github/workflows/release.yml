@@ -36,12 +36,7 @@ jobs:
           file target/${{ matrix.target }}/release/haze
           ! ldd target/${{ matrix.target }}/release/haze
       - name: Archive
-        run: |
-          name=haze-${{ github.ref_name }}-linux-${{ matrix.arch }}
-          mkdir "$name"
-          cp target/${{ matrix.target }}/release/haze LICENSE README.md packaging/linux/haze.service "$name/"
-          tar czf "$name.tar.gz" "$name"
-          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+        run: scripts/package-release.sh "${{ github.ref_name }}" ${{ matrix.arch }} ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: haze-linux-${{ matrix.arch }}
