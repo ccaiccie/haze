@@ -184,15 +184,10 @@ struct Fixture {
 }
 
 static EDGE: std::sync::OnceLock<Ed25519KeyPair> = std::sync::OnceLock::new();
-static UNKNOWN_KEY: std::sync::OnceLock<Ed25519KeyPair> = std::sync::OnceLock::new();
 static OFFICE: std::sync::OnceLock<Ed25519KeyPair> = std::sync::OnceLock::new();
 
 fn edge() -> &'static Ed25519KeyPair {
     EDGE.get_or_init(|| pair(KEY_SEED))
-}
-
-fn unknown_key() -> &'static Ed25519KeyPair {
-    UNKNOWN_KEY.get_or_init(|| pair(9))
 }
 
 fn office() -> &'static Ed25519KeyPair {
@@ -296,8 +291,8 @@ async fn an_unknown_key_is_refused() {
         &post(
             "/agent/v1/steps",
             batch("dns/one", f.now - MINUTE, 1),
-            "edge",
-            unknown_key(),
+            "ghost",
+            f.edge,
             f.now,
             "nonce-unknown",
         ),
@@ -490,8 +485,8 @@ async fn refused_requests_are_logged_without_the_signature_or_the_key() {
         &post(
             "/agent/v1/steps",
             body,
-            "edge",
-            unknown_key(),
+            "ghost",
+            f.edge,
             f.now,
             "nonce-log-2",
         ),
