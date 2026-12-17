@@ -1,3 +1,4 @@
+mod agent;
 mod logging;
 mod notify;
 mod run;
@@ -109,6 +110,41 @@ enum Command {
     Log {
         #[command(subcommand)]
         action: LogCommand,
+    },
+    #[command(about = "Remote vantage point: keygen and run")]
+    Agent {
+        #[command(subcommand)]
+        action: AgentCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentCommand {
+    #[command(about = "Make a signing key and print its public half for the server allowlist")]
+    Keygen {
+        #[arg(long, env = "HAZE_AGENT_KEY", default_value = "agent.key")]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Fetch the assignment, probe, store locally and push steps to the server")]
+    Run {
+        #[arg(long, env = "HAZE_AGENT_SERVER")]
+        server: String,
+        #[arg(long, env = "HAZE_AGENT_NAME")]
+        name: String,
+        #[arg(long, env = "HAZE_AGENT_KEY", default_value = "agent.key")]
+        key: PathBuf,
+        #[arg(long, env = "HAZE_AGENT_DATA", default_value = "agent-data")]
+        data: PathBuf,
+        #[arg(long = "for", value_parser = parse_duration)]
+        duration: Option<Duration>,
+        #[arg(long, default_value = "30s", value_parser = parse_duration)]
+        push_every: Duration,
+        #[arg(long, default_value_t = 500)]
+        batch: usize,
     },
 }
 
@@ -263,6 +299,29 @@ fn main() -> Result<()> {
         }
         Command::Show { dir, last, target } => show(&dir, last, target.as_deref()),
         Command::Log { action } => log_command(action),
+        Command::Agent { action } => match action {
+            AgentCommand::Keygen { out, force, json } => {
+                let made = agent::keygen(&out, force)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"key_file": out, "public_key": made.public_key, "fingerprint": made.fingerprint})
+                    );
+                } else {
+                    println!("wrote {}", out.display());
+                    println!("fingerprint {}", made.fingerprint);
+                    println!("add to the server config:\n[[agents.list]]\nname = \"NAME\"\npublic_key = \"{}\"\ntags = [\"TAG\"]", made.public_key);
+                }
+                Ok(())
+            }
+            AgentCommand::Run { server, name, key, data, duration, push_every, batch } => {
+                logging::set_console_level(console);
+                logging::init(&data, filter, Duration::from_secs(7 * 86_400));
+                runtime.block_on(agent::run(agent::Options {
+                    server, name, key, data, duration, push_every, batch,
+                }))
+            }
+        },
     }
 }
 
