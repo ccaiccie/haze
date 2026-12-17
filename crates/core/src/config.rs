@@ -829,7 +829,7 @@ port = 22
         assert!(edge.fingerprint().chars().all(|c| c.is_ascii_hexdigit()));
 
         assert!(
-            error_of(&format!("[agents]\nmax_batch_steps = 0\nwobble = 1")).contains("wobble")
+            error_of("[agents]\nmax_batch_steps = 0\nwobble = 1").contains("wobble")
         );
         assert!(
             error_of(&format!(

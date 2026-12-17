@@ -255,6 +255,6 @@ mod tests {
         assert_eq!(fp.len(), 16);
         assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(fp, fingerprint(&key), "the same key gives the same fingerprint");
-        assert_ne!(fp, fingerprint(&pair(4).public_key().as_ref().to_vec()));
+        assert_ne!(fp, fingerprint(pair(4).public_key().as_ref()));
     }
 }
