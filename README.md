@@ -154,6 +154,12 @@ else the web server sends carries an address: series, graphs, `/api/alerts`, `/a
 the address, so they need no setting. `haze check` still prints every address, since only the
 operator runs it.
 
+## Release archives
+
+Each `v*` tag publishes `haze-<tag>-linux-x86_64.tar.gz` and `haze-<tag>-linux-aarch64.tar.gz`
+(static musl binary, LICENSE, README, systemd unit) with a `.sha256` file, built by
+`.github/workflows/release.yml`. Use the binary as an agent on any Linux host with no libc.
+
 ## Agents
 
 A remote vantage point is an agent the server allowlists by Ed25519 public key. Its steps are
