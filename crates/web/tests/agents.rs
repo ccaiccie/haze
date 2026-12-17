@@ -141,7 +141,7 @@ fn get(
 
 fn send(app: &axum::Router, signed: &Signed) -> (StatusCode, serde_json::Value) {
     let mut signature =
-        sign::sign(&signed.key, signed.method, &signed.uri, signed.timestamp, &signed.nonce, &signed.body);
+        sign::sign(signed.key, signed.method, &signed.uri, signed.timestamp, &signed.nonce, &signed.body);
     if signed.break_signature {
         signature[0] ^= 0xff;
     }
@@ -504,7 +504,7 @@ async fn refused_requests_are_logged_without_the_signature_or_the_key() {
     );
     let key = f.edge.public_key().as_ref();
     let mut signature =
-        sign::sign(&f.edge, "POST", "/agent/v1/steps", f.now, "nonce-log", b"{}");
+        sign::sign(f.edge, "POST", "/agent/v1/steps", f.now, "nonce-log", b"{}");
     signature[0] ^= 0xff;
     for text in [
         sign::base64_encode(key),

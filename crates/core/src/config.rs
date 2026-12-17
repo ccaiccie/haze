@@ -71,12 +71,13 @@ pub struct Web {
     pub show_addresses: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agents {
     #[serde(default)]
     pub list: Vec<RawAgent>,
     pub max_batch_steps: Option<usize>,
+    pub skew: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -86,15 +87,6 @@ pub struct RawAgent {
     pub public_key: String,
     #[serde(default)]
     pub tags: Vec<String>,
-}
-
-impl Default for Agents {
-    fn default() -> Agents {
-        Agents {
-            list: Vec::new(),
-            max_batch_steps: None,
-        }
-    }
 }
 
 impl Agents {
@@ -477,6 +469,16 @@ impl Config {
                 tags: agent.tags.clone(),
             });
         }
+        let agent_skew = match raw.agents.skew.as_deref() {
+            None => DEFAULT_AGENT_SKEW,
+            Some(text) => {
+                let skew = parse_duration(text).map_err(|e| format!("[agents] skew: {e}"))?;
+                if skew.is_zero() {
+                    return Err("[agents] skew must be longer than zero".into());
+                }
+                skew
+            }
+        };
         Ok(Config {
             storage_dir: storage.dir,
             retention_days: storage.retention_days.unwrap_or(400),
@@ -484,7 +486,7 @@ impl Config {
             listen: raw.web.and_then(|w| w.listen),
             show_addresses,
             agents,
-            agent_skew: DEFAULT_AGENT_SKEW,
+            agent_skew,
             agent_max_batch_steps: raw.agents.max_batch_steps.unwrap_or(DEFAULT_AGENT_MAX_BATCH_STEPS),
             notify: raw.notify,
             alerts,
@@ -812,6 +814,9 @@ port = 22
         let edge = config.agent("edge").unwrap();
         assert_eq!(edge.tags, ["dns"]);
         assert_eq!(config.agent_max_batch_steps, 5);
+        assert_eq!(config.agent_skew, DEFAULT_AGENT_SKEW);
+        let skewed = Config::parse("[agents]\nskew = \"90s\"\n[targets.a]\nhost = \"192.0.2.1\"").unwrap();
+        assert_eq!(skewed.agent_skew, Duration::from_secs(90));
         assert_eq!(
             config
                 .assigned_targets(edge)

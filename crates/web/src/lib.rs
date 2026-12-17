@@ -240,9 +240,8 @@ fn authenticate(app: &App, request: &Request, body: &[u8]) -> Result<Arc<Agent>,
         &signature,
     )
     .map_err(|e| refuse(Refused::new(StatusCode::FORBIDDEN, e)))?;
-    app.nonces.claim(&agent.name, nonce, timestamp, now).map_err(|e| {
+    app.nonces.claim(&agent.name, nonce, timestamp, now).inspect_err(|e| {
         log::warn!("agent {}: refused {method} {path}: {}", agent.name, e.reason);
-        e
     })?;
     log::info!("agent {}: accepted {method} {path}", agent.name);
     Ok(agent)

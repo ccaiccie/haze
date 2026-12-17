@@ -406,6 +406,11 @@ fn config_json(config: &Config) -> serde_json::Value {
             "token": r.token.as_ref().map(|_| "[redacted]"),
         })).collect::<Vec<_>>(),
         "alerts": config.alerts.keys().collect::<Vec<_>>(),
+        "agents": config.agents.iter().map(|a| serde_json::json!({
+            "name": a.name,
+            "key": a.fingerprint(),
+            "tags": a.tags,
+        })).collect::<Vec<_>>(),
         "targets": config.targets.iter().map(|t| serde_json::json!({
             "path": t.path,
             "title": t.title,
@@ -470,6 +475,14 @@ pub fn describe(config: &Config) -> String {
             out.push_str(&format!(" alerts {}", t.alerts.join(",")));
         }
         out.push('\n');
+    }
+    for agent in &config.agents {
+        out.push_str(&format!(
+            "  agent {:<22} key {} tags {}\n",
+            agent.name,
+            agent.fingerprint(),
+            agent.tags.join(","),
+        ));
     }
     for warning in config.warnings() {
         out.push_str(&format!("warning: {warning}\n"));
@@ -578,6 +591,20 @@ mod tests {
         assert!(text.contains("every 60s x3"), "{text}");
         assert!(text.contains("log kept 604800s: 7 files of "), "{text}");
         assert!(text.contains("plus the current one, 8 in all"), "{text}");
+    }
+
+    #[test]
+    fn check_shows_an_agent_by_its_fingerprint_only() {
+        let key = haze_core::sign::base64_encode(&[4; 32]);
+        let config = Config::parse(&format!(
+            "[[agents.list]]\nname = \"edge\"\npublic_key = \"{key}\"\ntags = [\"dns\"]\n[targets.a]\nhost = \"1.1.1.1\""
+        ))
+        .unwrap();
+        let text = describe(&config);
+        assert!(text.contains("agent edge"), "{text}");
+        assert!(text.contains(&config.agents[0].fingerprint()), "{text}");
+        assert!(!text.contains(&key), "{text}");
+        assert!(!config_json(&config).to_string().contains(&key));
     }
 
     #[test]

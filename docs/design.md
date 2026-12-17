@@ -221,7 +221,9 @@ Choice: `haze agent` is the same binary in agent mode. It has an Ed25519 key and
 allowlists agent public keys. The agent fetches its assignment (the targets tagged for it) and pushes batches of step
 records as signed HTTPS requests. It writes every step to its own local store first and keeps a
 cursor of the last record the server acknowledged, so being offline is just a gap in the
-acknowledgements and back filling is sending from the cursor. The server stores agent data as
+acknowledgements and back filling is sending from the cursor. Requests are signed with `ring`'s
+Ed25519 over method, path, timestamp, nonce and body hash; the server refuses a timestamp outside
+a configurable skew (default 300 s) and a nonce seen twice. The server stores agent data as
 `data/<target path>@<agent>/`. The binary is static musl, about 10 MB, for x86_64 and aarch64
 (Pi), with a scratch container image.
 

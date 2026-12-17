@@ -10,8 +10,9 @@ distribution so a graph of last year shows the same smoke as a graph of the last
 
 Early. It runs ICMP, UDP echo, TCP connect, HTTP/HTTPS and DNS probes, stores every
 step with hourly and daily rollups, evaluates alert rules, sends webhook and ntfy notifications
-and serves a web dashboard from the same binary. There is no agent mode yet; `docs/design.md` has
-the plan.
+and serves a web dashboard from the same binary. The server side of agent mode (allowlisted signed
+agents, assignment and step upload) is in; the `haze agent` command is not yet, `docs/design.md`
+has the plan.
 
 ## Use
 
@@ -152,6 +153,50 @@ else the web server sends carries an address: series, graphs, `/api/alerts`, `/a
 `/metrics` are keyed by target path. Webhook and ntfy notifications carry the path too, never
 the address, so they need no setting. `haze check` still prints every address, since only the
 operator runs it.
+
+## Agents
+
+A remote vantage point is an agent the server allowlists by Ed25519 public key. Its steps are
+stored in `<storage dir>/<target path>@<agent>/` and drawn as one more series on the target's
+graph. A target with no agents is unchanged.
+
+```toml
+[agents]
+max_batch_steps = 1000
+skew = "300s"
+
+[[agents.list]]
+name = "edge"
+public_key = "haze:base64 of the 32 byte public key"
+tags = ["dns"]
+```
+
+Unknown keys are an error. `max_batch_steps` and `skew` are optional, the values shown are the
+defaults: a batch holds at most 1000 steps, and a request whose timestamp is more than 300 s from
+the server clock is refused (300 s is the clock skew Kerberos and AWS request signing allow).
+`haze check` lists each agent with a short key fingerprint, never the key.
+
+An agent is assigned every target that shares at least one tag with it. Requests go to the
+dashboard listener and carry `x-haze-agent`, `x-haze-timestamp` (unix ms), `x-haze-nonce` and
+`x-haze-signature` (base64 Ed25519 over a version byte, method, path, timestamp, nonce and the
+SHA-256 of the body). A nonce is accepted once per agent inside the skew window.
+
+- `GET /agent/v1/assignment` returns `{agent, targets}` with each target's probe settings.
+- `POST /agent/v1/steps` takes `{target, cursor: {from, to}, steps: [{start_ms, step_ms,
+  rtts_us, duplicates, reordered, refused}]}` and answers with the highest cursor stored. A
+  repeated batch changes nothing.
+
+Refusals: 400 malformed headers, 401 unknown agent or no signature, 403 bad signature or stale
+timestamp, and a batch for a target the agent is not assigned, 409 replayed nonce. Each is logged with its
+reason and never with the signature or key bytes.
+
+Signing uses `ring` (already a dependency for TLS), so the build gained nothing:
+
+| Candidate | Licence | Version | Last release | Platforms | Build cost |
+|---|---|---|---|---|---|
+| ring | ISC and OpenSSL style | 0.17 | 2025 | Linux, macOS, Windows, musl | none, already built |
+| ed25519-dalek | BSD-3-Clause | 2.x | 2025 | pure Rust, all | one more crate tree |
+| ed25519-compact | MIT | 2.x | 2025 | pure Rust, all | small |
 
 ## Config
 
